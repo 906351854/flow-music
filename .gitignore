@@ -19,3 +19,5 @@ DerivedData/
 .backup/
 screenshots/
 preview-*.png
+build_sim/
+build_device/

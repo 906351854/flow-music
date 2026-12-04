@@ -370,6 +370,74 @@ final class PlayerService: ObservableObject {
     /// 轮换按钮和一键开关都会维护它。
     @Published private(set) var lastNonOneRepeat: RepeatMode = .all
 
+    // MARK: - 播放模式（列表循环 / 单曲循环 / 随机）
+
+    /// 对外只暴露三种模式。
+    ///
+    /// 内部仍然是 `repeatMode` + `isShuffled` 两个状态（播放逻辑都挂在那上面），
+    /// 但界面上把「循环档位」和「随机开关」合成一个按钮 —— 三种模式互斥，
+    /// 摆成三个胶囊会让人以为可以同时开。
+    enum PlayMode: String, CaseIterable, Identifiable {
+        case listLoop, singleLoop, shuffle
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .listLoop: return "列表循环"
+            case .singleLoop: return "单曲循环"
+            case .shuffle: return "随机播放"
+            }
+        }
+
+        var hint: String {
+            switch self {
+            case .listLoop: return "播完最后一首回到第一首"
+            case .singleLoop: return "反复播当前这一首"
+            case .shuffle: return "每次随机挑下一首"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .listLoop: return "repeat"
+            case .singleLoop: return "repeat.1"
+            case .shuffle: return "shuffle"
+            }
+        }
+    }
+
+    /// 当前模式。`isShuffled` 优先：随机是覆盖循环档位的总开关。
+    var playMode: PlayMode {
+        if isShuffled { return .shuffle }
+        return repeatMode == .one ? .singleLoop : .listLoop
+    }
+
+    func setPlayMode(_ mode: PlayMode) {
+        switch mode {
+        case .listLoop:
+            isShuffled = false
+            repeatMode = .all
+            lastNonOneRepeat = .all
+        case .singleLoop:
+            isShuffled = false
+            lastNonOneRepeat = .all
+            repeatMode = .one
+        case .shuffle:
+            repeatMode = .all
+            lastNonOneRepeat = .all
+            isShuffled = true
+        }
+    }
+
+    /// 轻点一下按 列表 → 单曲 → 随机 → 列表 轮换。
+    func cyclePlayMode() {
+        let all = PlayMode.allCases
+        let next = (all.firstIndex(of: playMode).map { $0 + 1 } ?? 0) % all.count
+        setPlayMode(all[next])
+    }
+
+
     /// 一键开/关单曲循环：开着就回到之前的模式，没开就切到单曲循环。
     func toggleRepeatOne() {
         if repeatMode == .one {
@@ -483,7 +551,7 @@ final class PlayerService: ObservableObject {
         var triedQualities = Set<String>()
 
         for level in qualityDowngradeChain() {
-            if PlaybackSourceResolver.shared.isUsingLuoxue {
+            if PlaybackSourceResolver.shared.isLuoxueOnly {
                 let mapped = PlaybackSourceResolver.shared.mappedQuality(for: level)
                 if triedQualities.contains(mapped) { continue }
                 triedQualities.insert(mapped)
@@ -522,10 +590,10 @@ final class PlayerService: ObservableObject {
         guard let next, next.id != current?.id else { return }
         // 冷却期不预取：这不是「必须马上要」的请求，白送一个风控计数没有意义。
         guard MusicClient.shared.rateLimitCooldown == 0 else { return }
-        // 落雪音源不预取：取一条直链只要几百毫秒，而音源脚本自己带限流
-        // （有的明写「2 秒内最多 4 次」）。预取等于把额度提前花掉，
-        // 用户快速切歌时反而更容易被拒。
-        guard !PlaybackSourceResolver.shared.isUsingLuoxue else { return }
+        // 只用脚本的模式不预取：取一条直链只要几百毫秒，而音源脚本自己带限流
+        // （有的明写「2 秒内最多 4 次」）。预取等于把额度提前花掉。
+        // 官方优先模式下照常预取 —— 免费曲走的是明文接口，不消耗脚本额度。
+        guard !PlaybackSourceResolver.shared.isLuoxueOnly else { return }
         let level = qualityLevel
         prefetchTask = Task { [weak self] in
             // 快速连续切歌时只预取最后停下的那首 —— 前面几次直接取消掉，

@@ -90,6 +90,12 @@ struct AccountResponse: Decodable {
     let code: Int?
 }
 
+/// 只关心 `code` 的写操作响应（红心、歌单增删曲目）。
+/// `playlistId` / `data` 这些字段随接口变化，用不上就不解。
+struct LikeResponse: Decodable {
+    let code: Int?
+}
+
 /// `.soft` 滚动边缘效果要等系统 26 才有的 API，这里统一收敛成一个修饰器，
 /// 方便以后要给老系统兜底时只改一处。
 struct SoftScrollEdge: ViewModifier {

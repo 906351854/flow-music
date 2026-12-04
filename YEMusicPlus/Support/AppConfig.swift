@@ -36,6 +36,11 @@ struct AppConfig: Decodable {
         let toplists: String
         let playlistDetail: String
         let songURL: String
+        /// `/api/song/enhance/player/url`：明文取流接口。
+        ///
+        /// 和上面的 eapi 版本功能相同，但**不加密、也不参与 -460 风控计数**，
+        /// 实测匿名请求就能拿到免费曲的完整 320k。写成可选，老的配置文件照样能解码。
+        let songURLPlain: String?
         let lyric: String
         let qrUnikey: String
         let qrCheck: String
@@ -71,13 +76,25 @@ struct AppConfig: Decodable {
             let scripts: [Script]
         }
 
-        /// `netease` = 官方取流接口；`luoxue` = 自定义源脚本
+        /// 取流策略，三档：
+        /// - `auto`（默认）：官方接口优先，只在官方只给试听/没地址时才动用脚本
+        /// - `netease`：只用官方接口，完全不加载脚本
+        /// - `luoxue`：只用脚本（排查问题时用）
         let engine: String
-        /// 落雪取不到时是否回退官方接口
+        /// 脚本模式下取不到时是否回退官方接口
         let fallbackToNetease: Bool
         let luoxue: Luoxue?
 
-        var usesLuoxue: Bool { engine.lowercased() == "luoxue" }
+        private var mode: String { engine.lowercased() }
+
+        /// 官方取流接口是否参与（`auto` / `netease`）。
+        var usesOfficial: Bool { mode != "luoxue" }
+
+        /// 是否允许动用落雪脚本（`auto` / `luoxue`）。
+        var allowsLuoxue: Bool { mode == "luoxue" || mode == "auto" }
+
+        /// 只跑脚本、不走官方。设置页与预取策略要按它区分。
+        var isLuoxueOnly: Bool { mode == "luoxue" }
     }
 
     let upstream: Upstream
@@ -119,6 +136,7 @@ struct AppConfig: Decodable {
                              toplists: "/toplist/detail",
                              playlistDetail: "/v6/playlist/detail",
                              songURL: "/song/enhance/player/url/v1",
+                             songURLPlain: "/api/song/enhance/player/url",
                              lyric: "/song/lyric",
                              qrUnikey: "/login/qrcode/unikey",
                              qrCheck: "/login/qrcode/client/login",

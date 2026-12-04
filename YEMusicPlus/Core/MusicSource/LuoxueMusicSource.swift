@@ -62,11 +62,14 @@ final class LuoxueMusicSource {
     }
 
     /// 强制换脚本重来（设置页「重新加载音源」用）。
+    /// 同时也清掉失效记录 —— 用户点这个就是为了让脚本重新试一次。
     func reload() async throws -> LuoxueScriptInfo {
         lock.lock()
         info = nil
         loading = nil
+        lastError = nil
         lock.unlock()
+        clearDead()
         return try await ensureLoaded()
     }
 
@@ -83,7 +86,11 @@ final class LuoxueMusicSource {
         }
 
         var failures: [String] = []
-        for (name, script) in candidates {
+        // 已知失效的排到最后：还能用的时候不去撞它，全员失效时仍然给一次机会。
+        let dead = deadSnapshot()
+        let ordered = candidates.filter { !dead.contains($0.0) } + candidates.filter { dead.contains($0.0) }
+
+        for (name, script) in ordered {
             do {
                 let loaded = try await runtime.load(script: script, scriptName: name)
                 store.activeName = name
@@ -99,9 +106,9 @@ final class LuoxueMusicSource {
         throw LuoxueError.scriptFailed("所有音源都不可用\n" + failures.joined(separator: "\n"))
     }
 
-    /// 内置脚本的落盘名。打包时带一份已验证可用的脚本，
-    /// 这样首次启动（或 GitHub 不可达）也能直接播，不用先等下载。
-    private static let bootstrapName = "bootstrap"
+    /// 内置脚本的落盘名。打包时带一份已验证可用的脚本（qingliang），
+    /// 这样首次启动、或 GitHub 不可达时也能直接播，不用先等下载。
+    private static let bootstrapName = "qingliang"
 
     /// 本地已装的优先，缺的按配置里的地址下载。
     private func candidateScripts() async -> [(String, String)] {
@@ -151,26 +158,154 @@ final class LuoxueMusicSource {
     }
 
     private func seedBundledScriptIfNeeded() {
+        // 旧版本把 yuningxi 的副本写成了 bootstrap.js，它的唯一上游接口已停用
+        // （410 外部接口已停用），留着只会拖慢失败重试，直接清掉。
+        if store.hasScript(named: "bootstrap") {
+            store.remove(named: "bootstrap")
+        }
         guard !store.hasScript(named: Self.bootstrapName) else { return }
         guard let url = Bundle.main.url(forResource: "luoxue-bootstrap", withExtension: "js"),
               let text = try? String(contentsOf: url, encoding: .utf8),
               text.count > 200 else { return }
-        try? store.save(script: text, named: Self.bootstrapName)
+        _ = try? store.save(script: text, named: Self.bootstrapName)
         NSLog("[luoxue] 已释放内置脚本到 \(store.directoryPath)")
     }
 
     // MARK: - 取流
 
-    func musicURL(for track: Track, level: String) async throws -> String {
-        let loaded = try await ensureLoaded()
-        let key = config?.sourceKey ?? "wy"
-        guard let qualities = loaded.sources[key] else {
-            throw LuoxueError.noSource(key)
+    /// 脚本「加载成功、取流失败」的记录，落盘保留 24 小时。
+    ///
+    /// 音源接口随时会挂，但脚本本身照样能初始化 —— 光看「加载成功」判断不出可用性。
+    /// 只存内存的话每次冷启动都会把已经死掉的脚本再撞一遍（每个 3–5 秒超时），
+    /// 一首歌要等十几秒才出声。落盘之后，第二天会自动重试一次。
+    private static let deadTTL: TimeInterval = 24 * 3600
+    private var deadCache: [String: Date]?
+
+    private var deadFileURL: URL {
+        URL(fileURLWithPath: store.directoryPath).appendingPathComponent("dead.json")
+    }
+
+    private func loadDeadLocked() -> [String: Date] {
+        if let deadCache { return deadCache }
+        let map = (try? Data(contentsOf: deadFileURL))
+            .flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:]
+        deadCache = map
+        return map
+    }
+
+    private func persistDeadLocked(_ map: [String: Date]) {
+        guard let data = try? JSONEncoder().encode(map) else { return }
+        try? data.write(to: deadFileURL, options: .atomic)
+    }
+
+    /// 当前仍处于失效期的脚本名。过期的顺手清掉，表不会无限涨。
+    private func deadSnapshot() -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        let now = Date()
+        let map = loadDeadLocked()
+        let alive = map.filter { $0.value > now }
+        if alive.count != map.count {
+            deadCache = alive
+            persistDeadLocked(alive)
         }
+        return Set(alive.keys)
+    }
+
+    private func markDead(_ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        var map = loadDeadLocked()
+        map[name] = Date().addingTimeInterval(Self.deadTTL)
+        deadCache = map
+        persistDeadLocked(map)
+        NSLog("[luoxue] 标记 \(name) 失效，24 小时内不再尝试")
+    }
+
+    private func clearDead() {
+        lock.lock(); defer { lock.unlock() }
+        deadCache = [:]
+        try? FileManager.default.removeItem(at: deadFileURL)
+    }
+
+    /// 设置页展示用：有多少脚本正处于「已知失效」状态。
+    var deadDescription: String {
+        let names = deadSnapshot().sorted()
+        return names.isEmpty ? "无" : names.joined(separator: "、")
+    }
+
+    func musicURL(for track: Track, level: String) async throws -> String {
+        let key = config?.sourceKey ?? "wy"
         let wanted = config?.qualityMap[level] ?? "320k"
-        let quality = Self.pickQuality(wanted: wanted, available: qualities)
         let musicInfo = Self.musicInfo(for: track)
-        return try await runtime.musicURL(source: key, quality: quality, musicInfo: musicInfo)
+        var dead = deadSnapshot()
+
+        // 快路径：当前脚本没失败过，直接用。
+        lock.lock()
+        let current = info
+        lock.unlock()
+
+        if let current, !dead.contains(current.scriptName),
+           let qualities = current.sources[key] {
+            let quality = Self.pickQuality(wanted: wanted, available: qualities)
+            do {
+                return try await runtime.musicURL(source: key, quality: quality, musicInfo: musicInfo)
+            } catch {
+                NSLog("[luoxue] \(current.scriptName) 取流失败：\(error.localizedDescription)")
+                markDead(current.scriptName)
+                dead.insert(current.scriptName)
+                lock.lock(); lastError = error.localizedDescription; lock.unlock()
+            }
+        }
+
+        // 换下一个脚本。只动本地已有的 —— 失败路径上再去下载只会更慢。
+        var failures: [String] = []
+        for (name, script) in localScripts() where !dead.contains(name) {
+            do {
+                let loaded = try await runtime.load(script: script, scriptName: name)
+                guard let qualities = loaded.sources[key] else { continue }
+                let quality = Self.pickQuality(wanted: wanted, available: qualities)
+                let url = try await runtime.musicURL(source: key, quality: quality, musicInfo: musicInfo)
+                lock.lock()
+                info = loaded
+                lastError = nil
+                lock.unlock()
+                store.activeName = name
+                NSLog("[luoxue] 已切到脚本 \(name)")
+                return url
+            } catch {
+                markDead(name)
+                dead.insert(name)
+                failures.append("\(name)：\(error.localizedDescription)")
+                NSLog("[luoxue] \(name) 取流失败：\(error.localizedDescription)")
+            }
+        }
+
+        if failures.isEmpty {
+            throw LuoxueError.scriptFailed("没有可用的音源脚本（已失效的会在 24 小时后重试，也可手动重新加载）")
+        }
+        throw LuoxueError.scriptFailed("没有脚本能取到播放地址\n" + failures.joined(separator: "\n"))
+    }
+
+    /// 本地已装的脚本，按 config 里的顺序优先。
+    private func localScripts() -> [(String, String)] {
+        var result: [(String, String)] = []
+        var seen = Set<String>()
+        seedBundledScriptIfNeeded()
+
+        for entry in (config?.scripts ?? []) {
+            let name = LuoxueScriptStore.sanitize(entry.name)
+            if seen.contains(name) { continue }
+            if let text = store.script(named: name), !text.isEmpty {
+                result.append((name, text))
+                seen.insert(name)
+            }
+        }
+        for name in store.installedNames() where !seen.contains(name) {
+            if let text = store.script(named: name), !text.isEmpty {
+                result.append((name, text))
+                seen.insert(name)
+            }
+        }
+        return result
     }
 
     /// 音质从高到低。落雪脚本只认这几个标识。

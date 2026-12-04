@@ -16,8 +16,12 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var player: PlayerService
 
-    /// 右上角头像被点：由 RootView 打开资料库（设置也收在那里）。
+    /// 左上角头像被点：由 RootView 打开资料库（设置也收在那里）。
     var onAvatarTap: () -> Void = {}
+
+    /// 右上角搜索被点：由 RootView 弹出搜索页。
+    /// 搜索键从底部移到标题栏之后，底部那个位置让给了红心。
+    var onSearchTap: () -> Void = {}
 
     /// 当前牌堆的来源。
     @State private var source: HomeSource = .daily
@@ -84,12 +88,16 @@ struct HomeView: View {
                 ToolbarItem(placement: .principal) {
                     sourceButton
                 }
-                // 右上角让给头像入口；「换一批」挪到左边，两者不再抢位置。
+                // 头像回左上角，搜索挪到右上角 —— 一头一尾两个 33pt 玻璃圆钮。
+                // 状态角标（转圈 / 换一批）跟在头像右边。
                 ToolbarItem(placement: .topBarLeading) {
-                    leadingStatus
+                    HStack(spacing: 10) {
+                        AvatarButton(action: onAvatarTap)
+                        leadingStatus
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    AvatarButton(action: onAvatarTap)
+                    searchButton
                 }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -141,6 +149,21 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("选择歌单，当前是\(source.name)")
+    }
+
+    /// 右上角搜索。尺寸与左上角头像按钮一致（33pt 玻璃圆），
+    /// 两者同一行 —— 「头像 / 搜索」一头一尾，中间留给歌单标题。
+    private var searchButton: some View {
+        Button(action: onSearchTap) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 33, height: 33)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("搜索")
     }
 
     /// 换来源时转圈；漫游时给一个「换一批」。放在导航栏左侧。

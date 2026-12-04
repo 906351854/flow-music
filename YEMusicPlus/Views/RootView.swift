@@ -7,6 +7,7 @@ import SwiftUI
 /// 头像点开是资料库（歌单陈列），设置再收在资料库的齿轮里。
 struct RootView: View {
     @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var likes = LikeService.shared
 
     @State private var showNowPlaying = false
     @State private var showProfile = false
@@ -17,7 +18,9 @@ struct RootView: View {
     @State private var showNotice = false
 
     var body: some View {
-        HomeView(onAvatarTap: { showProfile = true })
+        HomeView(onAvatarTap: { showProfile = true },
+                 onSearchTap: { showSearch = true })
+
             // 底部配件：播放条 + 搜索。用 safeAreaInset 而不是 overlay ——
             // 它会真的占掉一段安全区，主页的信息区（歌名/计数）自动抬到它上方，
             // 不会像浮层那样盖住内容；封面流本身 ignoresSafeArea，仍然通屏。
@@ -88,6 +91,11 @@ struct RootView: View {
             .task {
                 // 头像不参与首屏布局，账号信息后台取即可，别拖慢启动。
                 Task { await AccountStore.shared.loadIfNeeded() }
+                // 红心状态要等账号信息回来才拉得到，排在它后面、同样放到后台。
+                Task {
+                    await AccountStore.shared.loadIfNeeded()
+                    LikeService.shared.loadIfNeeded()
+                }
                 await runDebugScenario()
             }
     }
@@ -105,25 +113,57 @@ struct RootView: View {
                     showNowPlaying = true
                 }
             }
-            searchButton
+            likeButton
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
     }
 
-    private var searchButton: some View {
-        Button {
-            showSearch = true
+    /// 红心收藏。占的是原来搜索按钮的位置；搜索已上移到标题栏左上角。
+    private var likeButton: some View {
+        let track = player.current
+        let isLiked = likes.isLiked(track?.id)
+        let busy = likes.isPending(track?.id)
+
+        return Button {
+            guard let track else {
+                // 还没在放歌时按它没有意义，把手势导去搜索，别让按钮像坏了。
+                showSearch = true
+                return
+            }
+            Task {
+                switch await likes.toggle(track) {
+                case .ok:
+                    break
+                case .needLogin:
+                    player.notice = "登录后才能收藏到「我喜欢的音乐」"
+                case .failed(let message):
+                    player.notice = "收藏失败：\(message)"
+                }
+            }
         } label: {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 50, height: 50)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .contentShape(Circle())
+            ZStack {
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(isLiked ? Theme.heart : .white)
+                } else {
+                    Image(systemName: isLiked ? "heart.fill" : "heart")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isLiked ? Theme.heart : .white)
+                        // 心一换成实心就轻轻弹一下，比纯换图更像「被按下了」。
+                        .scaleEffect(isLiked ? 1.0 : 0.94)
+                }
+            }
+            .frame(width: 50, height: 50)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .contentShape(Circle())
+            .animation(.spring(response: 0.3, dampingFraction: 0.55), value: isLiked)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("搜索")
+        .sensoryFeedback(.impact(weight: .light), trigger: isLiked)
+        .accessibilityLabel(isLiked ? "取消收藏" : "收藏到喜欢的音乐")
+        .opacity(track == nil ? 0.5 : 1)
     }
 
     #if DEBUG

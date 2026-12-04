@@ -39,15 +39,70 @@ enum MusicAPI {
         return (PlaylistSummary(fromPlaylistDTO: playlist), playlist.tracks ?? [])
     }
 
-    /// 取播放地址。`level` 与 `encodeType` 来自 config。
-    static func songURL(id: Int, level: String) async throws -> SongURLData? {
-        let data = try await client.eapi(path: config.endpoints.songURL, payload: [
+    /// 只走明文接口，不做任何回退。上层用它判断「官方能不能直接给完整音频」。
+    static func songURLPlain(id: Int, level: String) async throws -> SongURLData? {
+        guard let plainPath = config.endpoints.songURLPlain else { return nil }
+        let data = try await client.plain(path: plainPath, query: [
             "ids": "[\(id)]",
-            "level": level,
-            "encodeType": config.quality.encodeType,
+            "br": String(plainBitrate(for: level)),
         ])
         let response = try client.decoded(SongURLResponse.self, from: data)
-        return response.data?.first
+        guard let first = response.data?.first,
+              let url = first.url, !url.isEmpty else { return nil }
+        return first
+    }
+
+    /// 取播放地址。两条路，顺序有讲究：
+    ///
+    /// 1. 明文公开接口 `/api/song/enhance/player/url` —— 不加密、不签名，也不进
+    ///    -460 的风控计数。免费曲能直接拿满（实测 198.5s 的曲子拿到 198.6s 完整音频）。
+    /// 2. 拿不到完整音频再回退 eapi —— 只有带会员 cookie 时才可能给无损。
+    ///
+    /// 明文接口对 VIP 曲只回 30 秒试听（`freeTrialInfo` 非空）。这不算成功，
+    /// 但要记下来：万一 eapi 又被风控挡住，报「需要会员」比报「-460」准确得多。
+    static func songURL(id: Int, level: String) async throws -> SongURLData? {
+        var trialOnly: SongURLData?
+
+        do {
+            if let plain = try await songURLPlain(id: id, level: level) {
+                if !plain.isTrialOnly { return plain }
+                trialOnly = plain
+            }
+        } catch {
+            NSLog("[songURL] 明文接口未取到：\(error.localizedDescription)")
+        }
+
+        // 没登录时 eapi 也是匿名身份，对 VIP 曲同样只给试听 ——
+        // 那一次请求纯属白送，还会往 -460 的风控计数里添一笔。直接返回试听。
+        guard client.isLoggedIn else {
+            if let trialOnly { return trialOnly }
+            return nil
+        }
+
+        do {
+            let data = try await client.eapi(path: config.endpoints.songURL, payload: [
+                "ids": "[\(id)]",
+                "level": level,
+                "encodeType": config.quality.encodeType,
+            ])
+            let response = try client.decoded(SongURLResponse.self, from: data)
+            return response.data?.first
+        } catch {
+            if trialOnly != nil, let apiError = error as? MusicAPIError,
+               case .rateLimited = apiError {
+                throw MusicAPIError.business(code: -110, message: "该曲需要会员，当前只能试听 30 秒")
+            }
+            throw error
+        }
+    }
+
+    /// 明文接口只认码率，不认 level。它最高给 320k，无损那档也只能降到 320k。
+    private static func plainBitrate(for level: String) -> Int {
+        switch level {
+        case "standard": return 128000
+        case "higher": return 192000
+        default: return 320000
+        }
     }
 
     static func lyric(id: Int) async throws -> String {
@@ -68,7 +123,42 @@ enum MusicAPI {
         return components.url
     }
 
-    // MARK: - 登录
+    // MARK: - 收藏（红心）
+
+    /// 红心 / 取消红心。
+    ///
+    /// 网易没给「查单曲红心状态」的公开接口（`GET /api/song/like` 的各种变体
+    /// 都只回 400），状态只能从「我喜欢的音乐」歌单里推，所以这里只管写。
+    ///
+    /// 主路径是老接口 `/api/song/like`；它对 cookie 敏感，偶尔会回参数错误，
+    /// 那就退到「往歌单里增删曲目」—— 两者最终都落在「我喜欢的音乐」上。
+    static func setSongLiked(id: Int, liked: Bool, likedPlaylistID: Int?) async throws {
+        guard MusicClient.shared.isLoggedIn else { throw MusicAPIError.needLogin }
+        let csrf = MusicClient.shared.cookie("__csrf") ?? ""
+
+        var form = ["trackId": String(id), "like": liked ? "true" : "false"]
+        if !csrf.isEmpty { form["csrf_token"] = csrf }
+
+        do {
+            let data = try await client.plainForm(path: "/api/song/like", form: form)
+            _ = try client.decoded(LikeResponse.self, from: data)
+            return
+        } catch {
+            guard let pid = likedPlaylistID else { throw error }
+            NSLog("[like] song/like 失败（\(error.localizedDescription)），改走歌单增删")
+            var body = [
+                "op": liked ? "add" : "del",
+                "pid": String(pid),
+                "trackIds": "[\(id)]",
+                "imme": "true",
+            ]
+            if !csrf.isEmpty { body["csrf_token"] = csrf }
+            let data = try await client.plainForm(path: "/api/playlist/manipulate/tracks", form: body)
+            _ = try client.decoded(LikeResponse.self, from: data)
+            return
+        }
+    }
+
 
     static func qrKey() async throws -> String {
         let data = try await client.eapi(path: config.endpoints.qrUnikey, payload: [

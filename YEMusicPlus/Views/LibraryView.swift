@@ -90,6 +90,9 @@ struct LibraryView: View {
                 Task {
                     await refresh(force: true)
                     await AccountStore.shared.refresh()
+                    // 红心歌单是登录后才存在的，这里必须重新拉一次，
+                    // 否则要等下次冷启动红心才会有状态。
+                    await LikeService.shared.reload()
                 }
             }
         }
@@ -320,6 +323,7 @@ struct LibraryView: View {
     private func signOut() {
         MusicClient.shared.clearAuth()
         AccountStore.shared.reset()
+        LikeService.shared.reset()
         profile = nil
         playlists = []
         failed = nil

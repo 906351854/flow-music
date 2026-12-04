@@ -186,7 +186,10 @@ struct SettingsView: View {
             SectionHeader(title: "音源", subtitle: "播放地址从哪儿取")
 
             infoRow("取流方案", PlaybackSourceResolver.shared.engineName)
-            infoRow("当前脚本", sourceStatus.isEmpty ? "未加载" : sourceStatus)
+            if PlaybackSourceResolver.shared.allowsLuoxue {
+                infoRow("当前脚本", sourceStatus.isEmpty ? "未加载" : sourceStatus)
+                infoRow("已知失效", LuoxueMusicSource.shared.deadDescription)
+            }
 
             if let sourceError {
                 Text(sourceError)
@@ -223,7 +226,7 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             .disabled(reloadingSource)
 
-            Text("音源是猫鼠游戏，单条接口随时会失效。脚本按配置里的顺序挨个尝试，第一个能初始化的就生效；换源只要往脚本目录里丢一个 .js。")
+            Text("默认「官方优先」：免费曲直接走官方接口，只有官方只给 30 秒试听（会员曲）时才动用脚本。脚本接口随时会失效，取流失败一次就会被停用 24 小时，不会重复拖慢播放；想让它们立刻重试，点上面的「重新加载音源」。换源只要往脚本目录里丢一个 .js。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.tertiaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -232,7 +235,7 @@ struct SettingsView: View {
         .padding(16)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .task {
-            guard PlaybackSourceResolver.shared.isUsingLuoxue else { return }
+            guard PlaybackSourceResolver.shared.allowsLuoxue else { return }
             do {
                 _ = try await LuoxueMusicSource.shared.ensureLoaded()
                 sourceStatus = LuoxueMusicSource.shared.activeDescription

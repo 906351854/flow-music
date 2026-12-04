@@ -31,6 +31,11 @@
 	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!-- ProMotion：不声明这个键，App 的所有动画被硬锁在 60Hz，哪怕屏幕是 120Hz。
+	     SwiftUI 的 spring 动画在正在播放页最明显（封面放大缩小、歌词开合），
+	     表现为「能看出逐帧跳」，补上之后才会按屏幕刷新率跑。 -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

@@ -279,6 +279,56 @@ final class MusicClient {
         return try await perform(request)
     }
 
+    /// 明文 GET 接口（不加密、不签名）。
+    ///
+    /// 刻意**不调用** `checkRateLimit()`：-460 风控是按加密接口的调用量累加的，
+    /// 明文接口既不会被它计数，也不该被它拦住。取流走这条就是为了绕开那个死锁。
+    func plain(path: String, query: [String: String] = [:]) async throws -> Data {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = config.upstream.interfaceHost
+        components.path = path
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = components.url else {
+            throw MusicAPIError.transport("接口地址非法")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(config.client.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(config.upstream.referer, forHTTPHeaderField: "Referer")
+        request.setValue(cookieHeaderValue(extra: makeHeader()), forHTTPHeaderField: "Cookie")
+        return try await perform(request)
+    }
+
+    /// 明文表单 POST。红心这类「写」操作还留在 web 站的老接口上，
+    /// 不加密、不签名（`/api/song/like`、`/api/playlist/manipulate/tracks`）。
+    ///
+    /// 和 eapi 一样带完整 cookie + header，但**不调用** `checkRateLimit()`：
+    /// 这两个端点不属于加密接口的计数范围，被 -460 拦住只会让「收藏」永远失败。
+    func plainForm(path: String, form: [String: String], host: String? = nil) async throws -> Data {
+        guard let url = URL(string: "https://\(host ?? config.upstream.webHost)\(path)") else {
+            throw MusicAPIError.transport("接口地址非法")
+        }
+
+        var components = URLComponents()
+        components.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let body = components.percentEncodedQuery.map({ Data($0.utf8) }) else {
+            throw MusicAPIError.transport("参数序列化失败")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(config.client.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(config.upstream.referer, forHTTPHeaderField: "Referer")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(cookieHeaderValue(extra: makeHeader()), forHTTPHeaderField: "Cookie")
+        request.httpBody = body
+        return try await perform(request)
+    }
+
     private func perform(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
