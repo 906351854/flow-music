@@ -612,6 +612,51 @@ section { position: relative; }
 .t-heart { grid-column: span 4; }
 .t-mode { grid-column: span 4; }
 .t-nine { grid-column: span 6; }
+.t-aurora { grid-column: span 12; }
+.aurora-stage {
+  position: relative; margin-top: 18px; height: 158px; border-radius: 18px;
+  overflow: hidden; background: #05070b;
+  border: 1px solid rgba(255, 255, 255, .07);
+  isolation: isolate;
+}
+.aurora-blob {
+  position: absolute; border-radius: 50%; filter: blur(36px);
+  opacity: .62; mix-blend-mode: screen; will-change: transform;
+}
+.aurora-blob.a1 {
+  width: 230px; height: 230px; left: 6%; top: -34%;
+  background: radial-gradient(circle, #ff6b9d, transparent 68%);
+  animation: auroraDrift1 14s ease-in-out infinite;
+}
+.aurora-blob.a2 {
+  width: 280px; height: 280px; right: 8%; top: -16%;
+  background: radial-gradient(circle, #6b8cff, transparent 68%);
+  animation: auroraDrift2 17s ease-in-out infinite;
+}
+.aurora-blob.a3 {
+  width: 250px; height: 250px; left: 36%; bottom: -46%;
+  background: radial-gradient(circle, #6bebd6, transparent 68%);
+  animation: auroraDrift3 19s ease-in-out infinite;
+}
+@keyframes auroraDrift1 {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(42px, 20px, 0) scale(1.18); }
+}
+@keyframes auroraDrift2 {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1.06); }
+  50% { transform: translate3d(-48px, 28px, 0) scale(.92); }
+}
+@keyframes auroraDrift3 {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(.96); }
+  50% { transform: translate3d(28px, -24px, 0) scale(1.22); }
+}
+.aurora-read {
+  position: absolute; left: 18px; bottom: 14px; z-index: 2;
+  display: flex; gap: 16px; font-size: 11px; letter-spacing: .04em;
+  color: rgba(255, 255, 255, .62);
+  font-variant-numeric: tabular-nums;
+}
+.aurora-read b { color: rgba(255, 255, 255, .92); font-weight: 620; }
 .t-zero { grid-column: span 6; }
 
 .mini { margin-top: 22px; }
@@ -881,10 +926,10 @@ footer a:hover { color: #fff; }
   <section class="hero">
     <div class="shell hero-grid">
       <div>
-        <a class="hero-badge rise" href="https://github.com/906351854/flow-music/releases/tag/v0.4.3" target="_blank" rel="noopener">
+        <a class="hero-badge rise" href="https://github.com/906351854/flow-music/releases/tag/v0.5.0" target="_blank" rel="noopener">
           <img src="icon.png" alt="">
           <b>Flow Music</b>
-          <i>0.4.3</i>
+          <i>0.5.0</i>
           <span>1.1 MB · iOS 26.1+</span>
         </a>
 
@@ -1007,6 +1052,22 @@ footer a:hover { color: #fff; }
             <div class="zero-tags">
               <span>SwiftUI</span><span>AVFoundation</span><span>JavaScriptCore</span>
               <span>Core Image</span><span>CryptoKit</span><span>SwiftData</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="tile t-aurora" data-reveal="up">
+          <div class="kicker v">Realtime</div>
+          <h3>背景跟着鼓点在呼吸</h3>
+          <p>封面主题色喂给一层 Metal 着色器：三团高斯光斑在两次正弦域扭曲里缓慢流动，光带沿对角线单向行进。播放时从音频回调里取整体能量与 140Hz 低频 —— 鼓点让光斑涨一圈、亮度提一档，暂停就慢慢静下来。整条链路只读不改音频，采样在播放器的处理回调里完成。</p>
+          <div class="mini aurora-stage">
+            <div class="aurora-blob a1"></div>
+            <div class="aurora-blob a2"></div>
+            <div class="aurora-blob a3"></div>
+            <div class="aurora-read">
+              <span>energy <b id="auroraLevel">0.62</b></span>
+              <span>bass <b>140Hz</b></span>
+              <span>level · beat</span>
             </div>
           </div>
         </div>
