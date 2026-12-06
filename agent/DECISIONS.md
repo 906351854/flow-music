@@ -140,3 +140,38 @@ zed 装机仍判定「依然不可见，看起来还是 2D 的」，并要求「
 3D 化时左移量写成了 `0.8 × 屏宽`，封面整个跑出屏幕 —— 歌词模式下看不到封面。
 决定：改成 `0.24 × 屏宽`。侧转 70° 后投影宽约 146pt，中心落在 0.26 屏宽处，右缘正好在 43%。
 后果：歌词模式恢复「左封面、右歌词」的布局。这是既有 bug，与 D-012 的排版改动无关，顺手修掉。
+
+## D-014 顶/底栏渐进模糊用 UIVisualEffectView + SwiftUI mask（不用 scrollEdgeEffectStyle）
+日期：2026-12-06
+背景：zed 要求「顶部和底栏使用 .soft 的渐进模糊」。原以为挂 `.scrollEdgeEffectStyle(.soft, for:)`
+就行，查文档发现它只对**层级里的 scroll view** 生效（"for scroll views within this hierarchy"），
+而首页牌堆是手势驱动的 3D 视图，不是 ScrollView —— 挂上去等于什么都没做。
+备选：
+- 借道 `CABackdropLayer` + 私有 `variableBlur` CAFilter（社区 VariableBlur 方案）：能做出真正的半径渐变，
+  但依赖私有滤镜字符串，系统一改就失效。
+- `CAGradientLayer` 挂 `UIVisualEffectView.layer.mask`：实测**不生效**，模糊层照旧满强度显示。
+决定：`UIVisualEffectView` 做实时背景模糊，在 SwiftUI 侧用 `LinearGradient` 做 `.mask()`。
+后果：模糊**半径固定、可见度渐变**（不是半径渐变），观感与 `.soft` 接近；全部公开 API。
+代价：遮罩会让模糊层整体参与合成，实测在 Duo 外屏上正常工作。
+
+## D-015 盒间阴影是贴图平面，不是光照投影
+日期：2026-12-06
+背景：zed 要求「专辑互相需要有阴影增加遮挡关系」。材质是 `UnlitMaterial`（为了保住封面原色关掉了 tone map），
+不受光照，所以拿不到真实阴影贴图。
+决定：每只盒子挂一个比它大一圈的平面，垫在盒子背后，贴一张「中间实、四周淡出」的黑图，半透明叠在后面的卡上。
+踩过的四个坑（每一个都表现为「阴影是一个硬边黑矩形」）：
+1. **平面被背面剔除**：网格法线朝 +Z，阴影垫在盒子背后，相机看到的是背面 → 必须 `faceCulling = .none`。
+2. **`clampedToExtent()`**：模糊前加它会把边缘像素向外无限延伸，crop 回来边界处 alpha 仍很高 → 硬边。
+3. **`UIGraphicsImageRendererFormat.preferred()` 可能给不透明格式**：`clear` 之后整块是黑的，模糊毫无意义 → 显式 `format.opaque = false`。
+4. **`CIContext.createCGImage` 默认格式可能是 `noneSkipLast`**（无 alpha 通道）→ 必须显式 `format: .RGBA8`。
+另外 `blending = .transparent(opacity:)` 必须显式设置（默认 opaque，贴图透明区会被当黑块画出来），
+且 `writesDepth = false`（否则阴影会挡住后面那张卡的正面）。
+
+## D-016 歌名标签按屏幕位置让位，不按「第几张」
+日期：2026-12-06
+背景：zed 要求「把歌名显示在 3D 专辑盒的顶部和底部」。上下各贴一条后，
+落在屏幕下半屏的那条会和信息区（歌名 / 艺人 / 计数）叠成一团。
+备选：按 `|d|` 让位（正中那张不显示底部标签）—— 实测不够：
+下一张卡（d=+1）的**顶部**标签同样落在信息区里，还是会叠。
+决定：按标签的**屏幕 y 坐标**淡出（跨进信息区上沿后 40pt 内渐隐），与它是第几张无关。
+后果：牌堆拖动时标签会随位置自然淡入淡出；信息区永远干净。

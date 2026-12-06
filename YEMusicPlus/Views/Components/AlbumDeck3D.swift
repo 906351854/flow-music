@@ -1,5 +1,6 @@
 import SwiftUI
 import RealityKit
+import UIKit
 import simd
 
 /// 真 3D 牌堆：每张封面是一只**有厚度的专辑盒**，由 RealityKit 渲染。
@@ -79,9 +80,23 @@ final class DeckSceneModel: ObservableObject {
     /// 盒子太厚的话那条边全是侧壁、看不到封面 —— 7% 是「看得出厚度又看得见封面」的平衡点。
     static let depthRatio: Float = 0.07
     /// 相邻两层之间的最小留空。
-    static let layerGap: Float = 14
+    /// 阴影平面比盒子大一圈，倾斜后它在 z 方向会多占一点，所以留空比原来宽。
+    static let layerGap: Float = 26
     /// 深度排布算到第几层。
     static let maxLayers = 10
+
+    /// 盒子圆角（占边长的比例）。真专辑盒的边角都不是绝对尖的，
+    /// 有一点圆角能明显降低「CG 感」；太大就变成一张卡片了。
+    static let cornerRatio: Float = 0.022
+
+    /// 歌名标签占边长的比例（高度）。贴在正面靠上 / 靠下各一条。
+    static let labelHeightRatio: Float = 0.105
+    /// 标签离盒子上下边缘的距离（占边长的比例）。
+    static let labelInsetRatio: Float = 0.022
+    /// 阴影平面比盒子大多少（占边长的比例）。
+    static let shadowGrowRatio: Float = 0.12
+    /// 阴影最深处的不透明度。
+    static let shadowOpacity: Float = 0.58
 
     /// 各面的明暗系数。0=正面 1=顶 2=背 3=底 4=右 5=左。
     /// 侧面全部关 tone map，所以这些系数就是屏幕上真实的明暗比。
@@ -117,8 +132,16 @@ final class DeckSceneModel: ObservableObject {
 
     private struct Box {
         let entity: ModelEntity
+        /// 垫在盒子背后、比盒子大一圈的软阴影，用来交代前后遮挡关系。
+        let shadow: ModelEntity
+        /// 贴在正面顶部的歌名。
+        let topLabel: ModelEntity
+        /// 贴在正面底部的歌名。
+        let bottomLabel: ModelEntity
         /// 这只盒子当前用的封面地址，用来判断要不要重新取图。
         var url: URL?
+        /// 这只盒子当前写的歌名，用来判断要不要重画标签。
+        var title: String?
         /// 主题色（`ArtworkPalette.rim`）。取到新值时要重刷 5 个侧面。
         var rim: UIColor
     }
@@ -128,6 +151,21 @@ final class DeckSceneModel: ObservableObject {
     private static var textureCache: [URL: TextureResource] = [:]
     private static var textureOrder: [URL] = []
     private static let textureLimit = 48
+
+    /// 歌名标签纹理按「文字 + 尺寸」缓存。同一首歌的标签只画一次。
+    private static var labelCache: [String: TextureResource] = [:]
+    private static var labelOrder: [String] = []
+    private static let labelLimit = 96
+
+    /// 阴影纹理和尺寸有关（软边要按像素算），所以按尺寸缓存。
+    private static var shadowCache: [Int: TextureResource] = [:]
+
+    /// 共享的标签平面网格（尺寸跟着盒子走）。
+    private var labelMesh: MeshResource?
+    /// 共享的阴影平面网格。
+    private var shadowMesh: MeshResource?
+    /// 阴影贴图生成好之后的材质。贴图是异步画的，画好之前盒子先不带阴影。
+    private var shadowMaterialCached: RealityKit.Material?
 
     // MARK: 搭建
 
@@ -161,12 +199,29 @@ final class DeckSceneModel: ObservableObject {
         // 正面预拉伸 1/cos(yaw)：偏航会把正面横向压窄成 cos(yaw) 倍，
         // 预拉伸正好抵消 —— 屏幕上的封面既不变小也不变形。
         let width = side / cos(Self.yaw * .pi / 180)
+        let boxDepth = side * Self.depthRatio
+        // 圆角不能超过厚度的一半，否则侧面会被圆角吃掉、厚度读不出来。
+        let corner = min(side * Self.cornerRatio, boxDepth * 0.45)
         mesh = MeshResource.generateBox(
             width: width,
             height: side,
-            depth: side * Self.depthRatio,
-            cornerRadius: 0,
+            depth: boxDepth,
+            cornerRadius: corner,
             splitFaces: true
+        )
+
+        // 阴影平面：比盒子大一圈，垫在盒子正后方（稍后再往 -z 推一点）。
+        let grow = side * Self.shadowGrowRatio
+        shadowMesh = MeshResource.generatePlane(
+            width: width + grow * 2,
+            height: side + grow * 2,
+            cornerRadius: 0
+        )
+        // 标签平面：宽度和盒子一致，高度按比例。
+        labelMesh = MeshResource.generatePlane(
+            width: width,
+            height: side * Self.labelHeightRatio,
+            cornerRadius: 0
         )
 
         distance = Self.cameraDistance(height: metrics.height)
@@ -179,6 +234,8 @@ final class DeckSceneModel: ObservableObject {
         // 网格尺寸变了，旧盒子的网格对不上，整体重建。
         for (_, box) in boxes { box.entity.removeFromParent() }
         boxes.removeAll()
+        shadowMaterialCached = nil
+        loadShadow(metrics: metrics)
     }
 
     /// 深度排布：让任意两张卡在 z 方向严格分层（前面的整层都在后面的整层之前）。
@@ -342,7 +399,7 @@ final class DeckSceneModel: ObservableObject {
             let d = CGFloat(index) - progress
 
             if boxes[index] == nil {
-                let box = makeBox(track: track, mesh: mesh)
+                let box = makeBox(track: track, mesh: mesh, metrics: metrics)
                 root.addChild(box.entity)
                 boxes[index] = box
             }
@@ -352,6 +409,12 @@ final class DeckSceneModel: ObservableObject {
                 box.url = track.coverURL
                 boxes[index] = box
                 loadArtwork(for: index, url: track.coverURL)
+            }
+
+            if box.title != track.name {
+                box.title = track.name
+                boxes[index] = box
+                loadTitle(for: index, title: track.name, metrics: metrics)
             }
 
             // —— 位姿 ——
@@ -389,17 +452,79 @@ final class DeckSceneModel: ObservableObject {
                 rotation: qLyrics * qTilt * qYaw,
                 translation: [worldX, worldY, z]
             )
+
+            // 标签让位：信息区（歌名 / 艺人 / 计数）浮在屏幕下半屏，
+            // 卡片上的标签如果正好落在那块区域里，就和它叠成一团。
+            // 所以按标签的**屏幕位置**淡出，而不是按「第几张」——
+            // 顶部标签用它的上沿、底部标签用它的下沿判断，跨进信息区就渐隐。
+            let infoTop = Float(metrics.height) * 0.70
+            let labelSpan = Float(metrics.side) * Self.labelHeightRatio
+            let inset = Float(metrics.side) * Self.labelInsetRatio
+            let halfHeight = Float(metrics.side) * Float(DeckPose.scale(d)) * 0.5
+            let centerScreenY = Float(screenY)
+            let topLabelY = centerScreenY - halfHeight + inset + labelSpan * 0.5
+            let bottomLabelY = centerScreenY + halfHeight - inset - labelSpan * 0.5
+
+            box.topLabel.components.set(
+                OpacityComponent(opacity: Self.labelVisibility(y: topLabelY, infoTop: infoTop))
+            )
+            box.bottomLabel.components.set(
+                OpacityComponent(opacity: Self.labelVisibility(y: bottomLabelY, infoTop: infoTop))
+            )
         }
+    }
+
+    /// 标签在屏幕上的纵向位置（点）→ 可见度。跨进信息区后 40pt 内淡出到 0。
+    private static func labelVisibility(y: Float, infoTop: Float) -> Float {
+        min(max((infoTop - y) / 40, 0), 1)
     }
 
     // MARK: 盒子
 
-    private func makeBox(track: Track, mesh: MeshResource) -> Box {
+    private func makeBox(track: Track, mesh: MeshResource, metrics: DeckMetrics) -> Box {
         let rim = Self.rimColor(for: track.coverURL)
         let entity = ModelEntity(mesh: mesh, materials: Self.materials(front: nil, rim: rim))
-        // `url` 故意留空：`apply` 靠「记录的地址 ≠ 曲目地址」判断要不要取图，
-        // 这里填了地址就等于声明「已经取过」，纹理永远不会被加载。
-        return Box(entity: entity, url: nil, rim: rim)
+
+        // 阴影：贴在盒子背面再往后一点点。它比盒子大一圈，
+        // 所以在屏幕上会从盒子四周露出来一圈暗边 —— 前一张压着后一张的遮挡关系就靠它。
+        let shadow = ModelEntity(
+            mesh: shadowMesh ?? .generatePlane(width: 1, height: 1),
+            materials: [shadowMaterialCached ?? Self.shadowMaterial(texture: nil, opacity: 0)]
+        )
+        shadow.position = [0, 0, -Float(metrics.side) * Self.depthRatio / 2 - 2]
+        entity.addChild(shadow)
+
+        // 歌名标签：正面上下各一条。往上的卡只露出顶边、往下的卡只露出底边，
+        // 两条都贴上，无论牌堆往哪边翻都能读到歌名。
+        let labelHeight = Float(metrics.side) * Self.labelHeightRatio
+        let inset = Float(metrics.side) * Self.labelInsetRatio
+        let frontZ = Float(metrics.side) * Self.depthRatio / 2 + 0.6
+
+        let topLabel = ModelEntity(
+            mesh: labelMesh ?? .generatePlane(width: 1, height: 1),
+            materials: [Self.labelMaterial(texture: nil)]
+        )
+        topLabel.position = [0, Float(metrics.side) / 2 - inset - labelHeight / 2, frontZ]
+        entity.addChild(topLabel)
+
+        let bottomLabel = ModelEntity(
+            mesh: labelMesh ?? .generatePlane(width: 1, height: 1),
+            materials: [Self.labelMaterial(texture: nil)]
+        )
+        bottomLabel.position = [0, -Float(metrics.side) / 2 + inset + labelHeight / 2, frontZ]
+        entity.addChild(bottomLabel)
+
+        // `url` / `title` 故意留空：`apply` 靠「记录值 ≠ 曲目值」判断要不要取图 / 重画标签，
+        // 这里填了就等于声明「已经取过」，纹理永远不会被加载。
+        return Box(
+            entity: entity,
+            shadow: shadow,
+            topLabel: topLabel,
+            bottomLabel: bottomLabel,
+            url: nil,
+            title: nil,
+            rim: rim
+        )
     }
 
     /// 六个面的材质。0 正面（纹理或占位色），1~5 是主题色按面压暗。
@@ -431,6 +556,170 @@ final class DeckSceneModel: ObservableObject {
     static func rimColor(for url: URL?) -> UIColor {
         let palette = ArtworkPalette.cached(url) ?? ArtworkPalette.fallback
         return UIColor(palette.rim)
+    }
+
+    // MARK: 阴影与歌名标签的材质
+
+    /// 阴影材质：一张纯黑、四周带软边的贴图，半透明叠在后面的卡上。
+    /// 用 `blending = .transparent` 才会真的按 alpha 混 —— 默认是 opaque，贴图的透明区会被当黑块画出来。
+    static func shadowMaterial(texture: TextureResource?, opacity: Float) -> RealityKit.Material {
+        var material = UnlitMaterial(applyPostProcessToneMap: false)
+        let tint = UIColor(white: 0, alpha: CGFloat(opacity))
+        if let texture {
+            material.color = .init(tint: tint, texture: MaterialParameters.Texture(texture))
+        } else {
+            material.color = .init(tint: UIColor(white: 0, alpha: 0))
+        }
+        material.blending = .transparent(opacity: .init(floatLiteral: 1))
+        // 阴影不该往深度缓冲里写东西，否则会挡住后面那张卡的正面。
+        material.writesDepth = false
+        // **必须关掉背面剔除**：平面网格的法线朝 +Z，而阴影垫在盒子背后，
+        // 相机看到的是它的背面 —— 默认剔除掉就等于没有阴影。
+        material.faceCulling = .none
+        return material
+    }
+
+    /// 歌名标签材质：白字贴图，透明底。纹理还没生成时给一个全透明占位。
+    static func labelMaterial(texture: TextureResource?) -> RealityKit.Material {
+        var material = UnlitMaterial(applyPostProcessToneMap: false)
+        if let texture {
+            material.color = .init(tint: .white, texture: MaterialParameters.Texture(texture))
+        } else {
+            material.color = .init(tint: UIColor(white: 1, alpha: 0))
+        }
+        material.blending = .transparent(opacity: .init(floatLiteral: 1))
+        material.writesDepth = false
+        return material
+    }
+
+    /// 把歌名画成一张贴图（白字 + 柔和暗影，压在任何封面颜色上都读得出来）。
+    @MainActor
+    static func labelTexture(_ text: String, size: CGSize) async -> TextureResource? {
+        let key = "\(text)|\(Int(size.width))x\(Int(size.height))"
+        if let hit = labelCache[key] { return hit }
+
+        let content = Text(text)
+            .font(.system(size: size.height * 0.50, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .shadow(color: .black.opacity(0.75), radius: 5, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 3)
+            .padding(.horizontal, size.height * 0.55)
+            .frame(width: size.width, height: size.height)
+
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 3
+        guard let cg = renderer.uiImage?.cgImage else { return nil }
+
+        let texture = try? await TextureResource(
+            image: cg,
+            withName: "label-\(text.hashValue)",
+            options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)
+        )
+        if let texture {
+            if labelCache[key] == nil { labelOrder.append(key) }
+            labelCache[key] = texture
+            while labelOrder.count > labelLimit {
+                let stale = labelOrder.removeFirst()
+                labelCache[stale] = nil
+            }
+        }
+        return texture
+    }
+
+    /// 给第 index 只盒子的上下两条标签换上歌名贴图。
+    private func loadTitle(for index: Int, title: String, metrics: DeckMetrics) {
+        let size = CGSize(
+            width: metrics.side,
+            height: metrics.side * CGFloat(Self.labelHeightRatio)
+        )
+        Task { [weak self] in
+            let texture = await Self.labelTexture(title, size: size)
+            guard let self, let box = boxes[index], box.title == title else { return }
+            let material = Self.labelMaterial(texture: texture)
+            for label in [box.topLabel, box.bottomLabel] {
+                guard var model = label.model else { continue }
+                model.materials = [material]
+                label.model = model
+            }
+        }
+    }
+
+    /// 阴影贴图：中间实、四周按距离淡出的一团黑。纯色 + 平面网格做不出软边，
+    /// 所以这里现画一张（尺寸不大，生成一次缓存住）。
+    ///
+    /// 先用 CoreGraphics 画一块实心圆角矩形，再用 `CIGaussianBlur` 整体糊开 ——
+    /// 试过 `CGContext.setShadow`，晕开范围不够，贴图边缘被平面边界切成硬边。
+    @MainActor
+    static func shadowTexture(size: CGSize) async -> TextureResource? {
+        let key = Int(size.width) * 10000 + Int(size.height)
+        if let hit = shadowCache[key] { return hit }
+
+        // 实心区正好等于盒子大小：平面比盒子每边多 `grow`，inset 取同样的量，
+        // 于是暗边从盒边开始、向外淡出，到平面边界时已经接近 0。
+        let grow = CGFloat(Self.shadowGrowRatio)
+        let inset = min(size.width, size.height) * (grow / (1 + grow * 2))
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+        // **必须显式关掉 opaque**：`UIGraphicsImageRendererFormat.preferred()` 在新系统上
+        // 可能给不透明格式，那样 `clear` 之后整块是黑的，模糊完全没有意义 ——
+        // 表现就是阴影成一个硬边黑矩形。
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let solid = renderer.image { context in
+            context.cgContext.clear(CGRect(origin: .zero, size: size))
+            context.cgContext.setFillColor(UIColor.black.cgColor)
+            context.cgContext.addPath(
+                UIBezierPath(roundedRect: rect, cornerRadius: inset * 0.5).cgPath
+            )
+            context.cgContext.fillPath()
+        }
+        guard let input = solid.cgImage else { return nil }
+
+        // **不能加 `clampedToExtent()`**：它把边缘像素向外无限延伸，模糊之后
+        // 平面边界处的 alpha 还是很高，crop 回来就是一圈硬边。
+        // 输入图在矩形外本来就是全透明，直接模糊就会自然淡出到 0。
+        let blurred = CIImage(cgImage: input)
+            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": inset * 0.48])
+            .cropped(to: CGRect(origin: .zero, size: size))
+        // 必须显式要 RGBA8：默认格式可能给成 `noneSkipLast`（没有 alpha 通道），
+        // 那样贴图整块不透明，阴影就成了一个硬边黑矩形。
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let output = CIContext().createCGImage(
+                  blurred, from: blurred.extent,
+                  format: .RGBA8, colorSpace: space
+              ) else { return nil }
+
+        let texture = try? await TextureResource(
+            image: output,
+            withName: "shadow-\(key)",
+            options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)
+        )
+        if let texture { shadowCache[key] = texture }
+        return texture
+    }
+
+    /// 阴影贴图按当前尺寸生成一次，之后每只盒子共用。
+    private func loadShadow(metrics: DeckMetrics) {
+        let side = Float(metrics.side)
+        let grow = side * Self.shadowGrowRatio
+        let size = CGSize(
+            width: CGFloat(side / cos(Self.yaw * .pi / 180) + grow * 2),
+            height: CGFloat(side + grow * 2)
+        )
+        Task { [weak self] in
+            let texture = await Self.shadowTexture(size: size)
+            guard let self, let texture else { return }
+            let material = Self.shadowMaterial(texture: texture, opacity: Self.shadowOpacity)
+            shadowMaterialCached = material
+            for (_, box) in boxes {
+                guard var model = box.shadow.model else { continue }
+                model.materials = [material]
+                box.shadow.model = model
+            }
+        }
     }
 
     private func setMaterials(_ materials: [RealityKit.Material], for index: Int) {

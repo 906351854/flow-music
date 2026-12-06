@@ -339,6 +339,20 @@ struct HomeView: View {
             }
             .ignoresSafeArea()
 
+            // 顶栏 / 底栏的渐进模糊：牌堆是通屏铺满的，卡片会滑到导航栏和播放条底下，
+            // 那里必须有一层由强到弱连续衰减的模糊，否则文字会和封面抢在一起。
+            // 不用 `.scrollEdgeEffectStyle(.soft)` —— 那个只对层级里的 scroll view 生效，
+            // 而舞台是手势驱动的 3D 视图，不是 ScrollView。
+            VStack(spacing: 0) {
+                SoftEdgeBlur(direction: .blurredTopClearBottom)
+                    .frame(height: 132)
+                Spacer(minLength: 0)
+                SoftEdgeBlur(direction: .blurredBottomClearTop)
+                    .frame(height: 176)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
             infoLayer
         }
         // 吸附到新的一张时给一次稍重的撞击。
