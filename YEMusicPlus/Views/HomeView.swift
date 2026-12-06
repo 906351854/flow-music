@@ -33,9 +33,13 @@ struct HomeView: View {
     /// 否则快速连点两个歌单时，慢的那个回来会把画面盖回去。
     @State private var generation = 0
 
-    /// 正中那张的序号。
+    /// 正中那张的序号（逻辑位置，整数）。只负责数组下标、触感、计数，
+    /// **不负责动画** —— SwiftUI 不对 `Int` 做插值，只改它的话画面是瞬间跳过去的。
     @State private var index = 0
-    /// 手指位移（向上为负），松手后归零。真正决定画面的是 `index - drag / step`。
+    /// 屏幕上的连续位置。所有「要动起来」的位移都改这个 CGFloat，
+    /// 由 SwiftUI 的 spring 逐帧插值，`AlbumDeck3D` 拿到的是平滑过的 progress。
+    @State private var visualIndex: CGFloat = 0
+    /// 手指位移（向上为负），松手后归零。真正决定画面的是 `visualIndex - drag / step`。
     @State private var drag: CGFloat = 0
     /// 拖动过程中上一次打过触感的卡位，用来判断是否又越过一张。
     @State private var tickSlot: Int?
@@ -50,28 +54,10 @@ struct HomeView: View {
     /// 正中那张是否被按住 —— 透传给 3D 牌堆做下沉回弹。
     @State private var centerPressed = false
 
-    // MARK: 歌词模式（在任意位置横滑）
-
-    /// 横滑一个来回的距离：手指走过这么多，歌词就从 0 到 1。
-    /// 170 → 120 → 90：每收一次，手指需要走的绝对距离就短一截。
-    /// 真正决定「松不松」的是 `finishLyricsDrag` 里的硬门槛，这个只影响跟手速度。
-    private static let lyricsDragDistance: CGFloat = 90
-
-    /// 歌词面板是否处于展开状态（松手吸附后的稳定值）。
-    @State private var lyricsOpen = false
-    /// 展开进度 0~1，拖动时实时跟手，松手后带动画吸附到 0 或 1。
-    @State private var lyricsProgress: CGFloat = 0
-    /// 这一笔拖动定下的轴向。一旦定了横/竖就不再换，
-    /// 避免斜着拖时牌堆和歌词面板来回打架。
-    @State private var dragAxis: DragAxis?
-    /// 当前曲目的歌词与加载状态。
-    @State private var lyricLines: [LyricLine] = []
-    @State private var lyricLoading = false
-    @State private var lyricTrackID: Int?
-
-    enum DragAxis {
-        case vertical, horizontal
-    }
+    /// 吸附动画。取 Apple `.snappy` 的手感：0.38 秒到位、末端几乎不过冲。
+    /// 用弹簧而不是 easeOut —— 弹簧的加速度在起步和收尾都是连续的，
+    /// 分页吸附看起来才「有重量」，而不是被一条曲线拽过去。
+    private static let snapAnimation: Animation = .snappy(duration: 0.38, extraBounce: 0.03)
 
     var body: some View {
         NavigationStack {
@@ -119,16 +105,6 @@ struct HomeView: View {
         }
         .onChange(of: player.current?.id) { _, newValue in
             followPlayer(newValue)
-            // 换歌了才换底色（底色已内置进 AppBackground，跟 player 走）。
-            // 暂停、浏览、拖动手势都不动它。
-            // 歌词面板开着时切了歌：跟着换歌词，面板保持展开。
-            if lyricsOpen {
-                lyricTrackID = nil   // 强制重取
-                Task { await loadLyrics() }
-            }
-        }
-        .onChange(of: lyricsOpen) { _, open in
-            if open { Task { await loadLyrics() } }
         }
     }
 
@@ -278,19 +254,21 @@ struct HomeView: View {
             // 牌堆单独一层、通屏铺满：卡片可以一路滑到状态栏和标签栏底下。
             GeometryReader { geo in
                 let metrics = DeckMetrics(size: geo.size)
-                let progress = CGFloat(index) - drag / metrics.step(for: drag) + debugShift
+                let progress = visualIndex - drag / metrics.step(for: drag) + debugShift
                 ZStack {
-                    // 三层结构不变：两侧专辑（底）→ 歌词 + 全屏模糊（中）→ 正中专辑（顶）。
-                    // 收起歌词时中层的 opacity 是 0、顶层和牌堆画法一致，看不出分层。
-                    //
-                    // 牌堆本身是**真 3D**（RealityKit 渲染的有厚度的专辑盒），
+                    // 牌堆是**真 3D**（RealityKit 渲染的有厚度的专辑盒），
                     // 卡片之间的间距、缩放、倾角全部沿用 `DeckPose` 那套数。
                     // 上下都不做渐隐 —— 牌堆是拉通整个页面的，一路顶到导航栏和播放条底下。
-                    AlbumDeck3D(
-                        tracks: tracks,
+                    //
+                    // 用 `AnimatedDeck` 而不是直接放 `AlbumDeck3D`：
+                    // SwiftUI 的 `withAnimation` 对普通 @State 只在渲染层插值，
+                    // 子视图拿到的参数是一次性跳到终点的 —— RealityKit 的 update 闭包
+                    // 只被调用一次，翻页就变成瞬间跳过去。实现 `Animatable` 之后，
+                    // SwiftUI 会把 `animatableData` 逐帧插值并重建 body，3D 才会真的动。
+                    AnimatedDeck(
                         progress: progress,
+                        tracks: tracks,
                         metrics: metrics,
-                        lyricsProgress: lyricsProgress,
                         pressed: centerPressed
                     )
                     .frame(width: metrics.width, height: metrics.height)
@@ -302,27 +280,6 @@ struct HomeView: View {
                         slide(loc.y < metrics.centerY ? -1 : 1)
                     }
 
-                    // 歌词层：铺满整个舞台 —— 系统材质 + 同源环境羽化罩 + 滚动歌词，
-                    // 盖在两侧专辑之上。打开后才接收点击（点行跳进度、右滑收回）。
-                    lyricsLayer(metrics)
-
-                    // 歌词展开时正中那张要浮在雾之上：单独一个 3D 视图只画它。
-                    // 位姿和牌堆里那张逐像素一致，交叉过渡无痕。
-                    // 平时不创建 —— 收起状态下它是完全透明的。
-                    if lyricsProgress > 0.002 {
-                        AlbumDeck3D(
-                            tracks: tracks,
-                            progress: progress,
-                            metrics: metrics,
-                            lyricsProgress: lyricsProgress,
-                            only: Int(progress.rounded()),
-                            pressed: centerPressed
-                        )
-                        .frame(width: metrics.width, height: metrics.height)
-                        .opacity(Double(lyricsProgress))
-                        .allowsHitTesting(false)
-                    }
-
                     // 3D 牌堆不参与命中测试：正中那张的点击区用一块透明按钮罩出来，
                     // 尺寸和位置与改造前一致（side × scale(0)，圆心在 centerY）。
                     centerHitTarget(metrics, center: Int(progress.rounded()))
@@ -330,7 +287,6 @@ struct HomeView: View {
                 // 滑动手势挂在整块舞台上，而不是只挂在牌堆上 ——
                 // 以前手指必须落在封面上才拖得动，看着像「按住封面才肯走」，
                 // 和封面的点按（播放/暂停）抢同一片区域，轻扫一下常被认成点击。
-                // 现在空白处、雾上、歌词上都认：往左滑开歌词，往右滑收回。
                 .contentShape(Rectangle())
                 .simultaneousGesture(deckDrag(metrics))
                 // 「长按快速翻牌」也上移到这里：牌堆现在是 RealityKit 视图，
@@ -375,13 +331,12 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 if let current = tracks[safe: liveSlot] {
-                    infoPanel(current, width: min(geo.size.width - 60, 336))
-                    counter(liveSlot)
-                        .padding(.top, 10)
+                    infoPanel(current, slot: liveSlot, width: min(geo.size.width - 60, 336))
                 }
             }
             // 底部要给常驻的播放条让位：安全区只挡住了胶囊本身，
             // 信息区还会贴着它。多留这一段，翻页计数才不会被播放条盖住。
+            //
             .padding(.bottom, 64)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
         }
@@ -398,10 +353,7 @@ struct HomeView: View {
     private func centerHitTarget(_ m: DeckMetrics, center: Int) -> some View {
         let size = m.side * DeckPose.scale(0)
         return Button {
-            // 歌词展开时封面只当背景板：点它不播放/暂停 —— 面板正展开，
-            // 手在屏幕上大多是冲着歌词去的，误触一下切歌很突兀。
-            // 要播放先右滑把面板收回来。
-            guard !lyricsOpen, let track = tracks[safe: center] else { return }
+            guard let track = tracks[safe: center] else { return }
             if player.current?.id == track.id {
                 player.togglePlayPause()
             } else {
@@ -414,8 +366,6 @@ struct HomeView: View {
         }
         .buttonStyle(CenterPressStyle(pressed: $centerPressed))
         .position(x: m.width / 2, y: m.centerY)
-        // 歌词展开时连正中那张也不接，整块让给滑动手势。
-        .allowsHitTesting(!lyricsOpen)
         .accessibilityLabel(tracks[safe: center].map { "播放 \($0.name)" } ?? "播放")
     }
 
@@ -439,7 +389,7 @@ struct HomeView: View {
         return text
     }
 
-    private func infoPanel(_ track: Track, width: CGFloat) -> some View {
+    private func infoPanel(_ track: Track, slot: Int, width: CGFloat) -> some View {
         VStack(spacing: 5) {
             Text(ellipsized(track.name, fontSize: 19, width: width))
                 .font(.system(size: 19, weight: .semibold))
@@ -447,9 +397,11 @@ struct HomeView: View {
                 .lineLimit(1)
                 .frame(width: width)
 
+            // 牌堆拉通之后这段字直接压在下方封面上，颜色完全不可控 ——
+            // 原来的 secondaryText 在浅色封面上几乎读不出来，提亮到 0.8 白。
             Text(ellipsized(track.artistLine, fontSize: 12.5, width: width))
-                .font(.system(size: 12.5))
-                .foregroundStyle(Theme.secondaryText)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.80))
                 .lineLimit(1)
                 .frame(width: width)
 
@@ -461,7 +413,12 @@ struct HomeView: View {
                         .lineLimit(1)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Theme.accent.opacity(0.13), in: Capsule())
+                        .background {
+                            // 封面颜色不可控：先垫一层暗底，再叠主题色，
+                            // 不然浅色封面上这个胶囊整个消失。
+                            Capsule().fill(.black.opacity(0.34))
+                            Capsule().fill(Theme.accent.opacity(0.16))
+                        }
                 }
                 if track.needsVip {
                     Text("VIP")
@@ -469,16 +426,24 @@ struct HomeView: View {
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
-                        .background(Theme.accent.opacity(0.13), in: Capsule())
+                        .background {
+                            Capsule().fill(.black.opacity(0.34))
+                            Capsule().fill(Theme.accent.opacity(0.16))
+                        }
                 }
             }
             .frame(width: width)
+            // 翻页计数并进这一行、贴右边 —— 单独占一行的话，
+            // 它会正好压在下方那张卡的底面歌名上（两者只差 6pt）。
+            .overlay(alignment: .trailing) {
+                counter(slot)
+            }
         }
         .multilineTextAlignment(.center)
         // 牌堆拉通整个页面之后，这段文字直接压在下方露出的封面上，
         // 不再有一层渐隐垫底 —— 靠文字自己的投影保证任何封面颜色上都读得清。
-        .shadow(color: .black.opacity(0.75), radius: 10, y: 2)
-        .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+        .shadow(color: .black.opacity(0.85), radius: 14, y: 3)
+        .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
     }
 
     private func counter(_ slot: Int) -> some View {
@@ -493,228 +458,92 @@ struct HomeView: View {
         .shadow(color: .black.opacity(0.7), radius: 6, y: 1)
     }
 
-    // MARK: - 背景
-
-    // 环境雾（AmbientFog）已上移到 AppBackground.swift 成为全局共享组件：
-    // AppBackground 内置了跟随正在播放曲目的那层雾，主页不再自备一份，
-    // 歌词层直接用共享组件，两层雾和页面背景的色调永远一致。
-
-    /// 歌词面板：无边界的一团柔和模糊 + 上面滚歌词。
-    ///
-    /// 不是一张带描边阴影的「卡片」—— 那种有棱有角的东西和整个页面的气质不合，
-    /// 用户点名要 `.soft` 边缘效果那种同款：没有边界，只有一团雾。
-    /// 做法是材质铺满整块区域，然后用「上下 + 左右」两条羽化渐变做 mask，
-    /// 边缘一路淡到零，和系统 scroll edge effect 是同一种观感。
-    /// 歌词的上下渐隐用的也是这同一层 mask —— 文字不是被裁在面板里，
-    /// 是溶进模糊里去的。
-    /// 歌词层：铺满整个舞台的无边界柔和模糊 + 上面滚歌词。
-    ///
-    /// 层级：两侧专辑（底）→ 这层（中）→ 正中专辑（顶）。
-    /// 雾全部自绘、不依赖系统玻璃采样 —— UIVisualEffectView 的强度没有官方旋钮，
-    /// 用 alpha 衰减只会让玻璃按透明度混回去（18% 强度 = 82% 看到未模糊的背景，
-    /// 观感就是「模糊消失」）。自己把封面糊出来永远不会失效：
-    /// 底层是 radius 64 的重雾（和页面背景同一份渲染，四边天生无缝），
-    /// 上层是 radius 18 的轻雾（用户要的 18% 观感），中心实、四边羽化溶进底层。
-    private func lyricsLayer(_ m: DeckMetrics) -> some View {
-        ZStack {
-            if let track = player.current {
-                // 底：重雾，和页面背景完全同源 —— 层的边缘天然接不上缝。
-                AmbientFog(track: track)
-                    .frame(width: m.width, height: m.height)
-                    .allowsHitTesting(false)
-
-                // 上：轻雾。中心实、四边羽化，边缘露出底下的重雾，没有边界。
-                AmbientFog(track: track, blur: 18)
-                    .frame(width: m.width, height: m.height)
-                    .mask {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black.opacity(0.92), location: 0.28),
-                                .init(color: .black.opacity(0.92), location: 0.72),
-                                .init(color: .clear, location: 1),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .mask {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .black.opacity(0.92), location: 0.26),
-                                    .init(color: .black.opacity(0.92), location: 0.74),
-                                    .init(color: .clear, location: 1),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        }
-                    }
-                    .allowsHitTesting(false)
-            }
-
-            LyricsPanel(
-                lines: lyricLines,
-                isLoading: lyricLoading,
-                currentTime: player.currentTime
-            ) { time in
-                player.seek(to: time)
-            }
-            // 铺满之后歌词不再锚在封面原位：正中专辑提到顶层后向左贴边
-            // （0.58w，左缘大幅出屏，投影右缘约到 43%），歌词列占
-            // 中间偏右（44%~96%），长行自动折行（lineLimit 3），互不遮挡。
-            // 纵向仍对齐封面高度（centerY），和牌堆的重心一致。
-            .frame(width: m.width * 0.52,
-                   height: min(m.side * 1.25, m.height * 0.62))
-            .offset(x: m.width * 0.20, y: m.centerY - m.height / 2)
-        }
-        .frame(width: m.width, height: m.height)
-        .opacity(Double(lyricsProgress))
-        .allowsHitTesting(lyricsOpen)
-        // 这一层不再自挂 DragGesture：横滑统一交给舞台那一个识别器。
-        // 父子各挂一个同类型的拖动手势时，两者会互相等对方失败，
-        // 手指走了一截才被认领 —— 手感就是「滑不动、要用力」。
-    }
-
     // MARK: - 手势
 
     /// 把牌堆翻到正中那张的上/下一张（`delta` 为 -1 / +1），只挪位置、不播放。
     /// 点上下空白处走这里 —— 定位用，按了正中封面才开始播。
     ///
-    /// 歌词展开时禁用：牌堆整个冻结，上下点按不做任何事，
-    /// 先把面板收回来才能翻歌。不然翻着牌歌词还是旧的，两边各走各的。
+    /// 动画改的是 `visualIndex`（CGFloat），不是 `index`（Int）：
+    /// SwiftUI 不对 Int 做插值，以前这里写 `withAnimation { index = target }`
+    /// 等于什么都没动 —— 画面是瞬间跳过去的。
     private func slide(_ delta: Int) {
-        guard !tracks.isEmpty, !lyricsOpen else { return }
+        guard !tracks.isEmpty else { return }
         let target = min(max(index + delta, 0), tracks.count - 1)
         guard target != index else { return }
         tickSlot = nil
         liveSlot = target
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-            index = target
-            drag = 0
+        index = target
+        withAnimation(Self.snapAnimation) {
+            visualIndex = CGFloat(target)
         }
+    }
+
+    // MARK: 越界阻尼
+
+    /// UIScrollView 那套 rubber band 曲线：
+    /// `f(x) = (x·d·c) / (d + c·|x|)`。
+    ///
+    /// 起手 1:1 跟手，越拖越沉，渐近上限 `d·c`。Apple 的系数就是 c = 0.55。
+    /// 之前写的是 `offset *= 0.35` —— 一越过边界就突然变慢，手感像「撞到墙」；
+    /// rubber band 是连续变沉的，和系统滚动越界是同一个观感。
+    private static func rubberBand(_ offset: CGFloat, dimension: CGFloat) -> CGFloat {
+        let c: CGFloat = 0.55
+        let x = abs(offset)
+        let damped = (x * dimension * c) / (dimension + c * x)
+        return offset < 0 ? -damped : damped
+    }
+
+    /// 到头了用 rubber band 收住，别让整摞牌滑出屏幕。
+    private static func dampedOffset(
+        _ offset: CGFloat, index: Int, count: Int, side: CGFloat
+    ) -> CGFloat {
+        if index <= 0 && offset > 0 {
+            return rubberBand(offset, dimension: side * 0.6)
+        }
+        if index >= count - 1 && offset < 0 {
+            return rubberBand(offset, dimension: side * 0.6)
+        }
+        return offset
     }
 
     private func deckDrag(_ m: DeckMetrics) -> some Gesture {
         DragGesture(minimumDistance: 6)
             .onChanged { value in
                 guard !tracks.isEmpty else { return }
-                let h = value.translation.height
-                let w = value.translation.width
+                if tickSlot == nil { DeckHaptics.prepare() }
 
-                // 上一笔被系统打断时不会走 onEnded，dragAxis 会残留成 .vertical，
-                // 接下来怎么横滑都被当翻牌 —— 这里让明显的横向位移把它纠正回来。
-                if dragAxis == .vertical, abs(w) > 24, abs(w) > abs(h) * 1.5 {
-                    dragAxis = .horizontal
-                }
-
-                // 轴向判定：这一笔先动过 6pt 时定死横/竖，此后不再换向 ——
-                // 斜着拖不会出现牌堆和歌词面板来回抢。
-                // 横向门槛压到 6pt：左滑应该是随手一划就开，不用先按住封面。
-                // 歌词展开期间不认竖向：牌堆整个冻结，想翻歌先收回面板。
-                if dragAxis == nil {
-                    if abs(w) > 6, abs(w) > abs(h) * 1.15 {
-                        dragAxis = .horizontal
-                        DeckHaptics.prepare()
-                    } else if abs(h) > 10, !lyricsOpen {
-                        dragAxis = .vertical
-                    }
-                }
-
-                switch dragAxis {
-                case .horizontal:
-                    // 往左滑展开歌词，往右收回。`lyricsDragDistance` 走完全程。
-                    //
-                    // 基准直接用当前开合状态，不记「进入这一笔时的进度」：
-                    // lyricsOpen 只在一笔结束时翻转，所以它天然就是本笔的起点，
-                    // 而且上一笔被打断也不会把基准带歪。
-                    //
-                    // 这里必须显式关掉动画：上一次吸附的 spring 还没跑完时按下手指，
-                    // 新值会被那个 spring 平滑掉 —— 手指走了一截、画面只挪了一点点，
-                    // 这就是「怎么滑都到不了位」的来源。拖动期间画面必须逐帧跟手。
-                    let base: CGFloat = lyricsOpen ? 1 : 0
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    withTransaction(tx) {
-                        lyricsProgress = min(max(base - w / Self.lyricsDragDistance, 0), 1)
-                    }
-
-                case .vertical:
-                    if tickSlot == nil { DeckHaptics.prepare() }
-
-                    var offset = h
-                    // 到头了给一点阻尼，别让整摞牌直接滑出屏幕。
-                    if index == 0 && offset > 0 { offset *= 0.35 }
-                    if index >= tracks.count - 1 && offset < 0 { offset *= 0.35 }
-
+                // 拖动期间必须逐帧跟手，不能带任何动画：
+                // 上一次吸附的 spring 还没跑完时按下手指，新值会被那个 spring 平滑掉 ——
+                // 手指走了一截、画面只挪了一点点，手感就是「发黏、滑不动」。
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
                     // 长按后的快速模式：同样的手指距离翻接近两倍的牌。
-                    let gain: CGFloat = fastScroll ? 1.9 : 1.0
-                    drag = offset * gain
+                    drag = Self.dampedOffset(
+                        value.translation.height,
+                        index: index,
+                        count: tracks.count,
+                        side: m.side
+                    ) * (fastScroll ? 1.9 : 1.0)
+                }
 
-                    // 每越过一张卡就打一个轻点 —— 手指滑动的过程中就该有反馈，
-                    // 而不是等松手吸附那一下才震。
-                    let moved = offset * gain
-                    let slot = Int((CGFloat(index) - moved / m.step(for: moved)).rounded())
-                    let clamped = min(max(slot, 0), tracks.count - 1)
-                    if clamped != tickSlot {
-                        tickSlot = clamped
-                        liveSlot = clamped
-                        DeckHaptics.tick()
-                    }
-
-                case nil:
-                    break
+                // 每越过一张卡就打一个轻点 —— 手指滑动的过程中就该有反馈，
+                // 而不是等松手吸附那一下才震。
+                let moved = drag
+                let slot = Int((visualIndex - moved / m.step(for: moved)).rounded())
+                let clamped = min(max(slot, 0), tracks.count - 1)
+                if clamped != tickSlot {
+                    tickSlot = clamped
+                    liveSlot = clamped
+                    DeckHaptics.tick()
                 }
             }
             .onEnded { value in
-                switch dragAxis {
-                case .horizontal:
-                    finishLyricsDrag(value)
-                case .vertical:
-                    endVerticalDrag(value, metrics: m)
-                case nil:
-                    break
-                }
-                dragAxis = nil
+                endVerticalDrag(value, metrics: m)
             }
     }
 
     /// 松手时按「这一笔的方向 + 惯性落点」结算，而不是按手指停在哪。
-    ///
-    /// 之前只认百分比（穿过半程才吸附），关歌词得真滑 60~85pt，
-    /// 手感就是「推不动、要用力甩」。现在两个方向各有硬门槛：
-    /// 右滑超过 28pt 一定关、左滑超过 32pt 一定开，余下的情况看系统预测的惯性落点。
-    /// 距离短、门槛低、还带预测，一划就该到位。
-    ///
-    /// 关比开更松：退回是「我够了」的动作，展开则要稍微明确一点，免得手一抖跳进歌词。
-    private func finishLyricsDrag(_ value: DragGesture.Value) {
-        let dx = value.translation.width
-        let v = value.velocity.width
-        let base: CGFloat = lyricsOpen ? 1 : 0
-        let projected = base - value.predictedEndTranslation.width / Self.lyricsDragDistance
-
-        var wantOpen: Bool
-        if lyricsOpen {
-            // 收回：右滑过 24pt、惯性往右、预测落点掉到 0.7 以下 —— 任一条就关。
-            wantOpen = !(dx > 24 || projected < 0.70 || v > 200)
-        } else {
-            // 展开：左滑过 26pt、惯性往左、预测落点过 0.30 —— 任一条就开。
-            wantOpen = dx < -26 || projected > 0.30 || v < -200
-        }
-        // 明显反方向的一笔不改变现状（展开时继续往左滑、收起时继续往右滑）。
-        if lyricsOpen, dx < -22 { wantOpen = true }
-        if !lyricsOpen, dx > 22 { wantOpen = false }
-
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) {
-            lyricsProgress = wantOpen ? 1 : 0
-        }
-        guard wantOpen != lyricsOpen else { return }
-        lyricsOpen = wantOpen
-        DeckHaptics.tick(intensity: 0.8)
-        if wantOpen { Task { await loadLyrics() } }
-    }
-
-    /// 竖向拖动的松手结算（从 deckDrag 拆出来，让横向/竖向各管各的）。
     private func endVerticalDrag(_ value: DragGesture.Value, metrics m: DeckMetrics) {
         guard !tracks.isEmpty else { return }
 
@@ -738,12 +567,23 @@ struct HomeView: View {
 
         let target = min(max(index + stepCount, 0), tracks.count - 1)
 
+        // 从**当前屏幕位置**继续，而不是从目标位置起跳：
+        // 先把正在跑的偏移量折算进 visualIndex，再动画到吸附点。
+        // 不这么做的话，松手那一瞬会先跳一张、再弹回来。
+        let current = visualIndex - drag / step
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            visualIndex = current
+            drag = 0
+        }
+
         tickSlot = nil
         liveSlot = target
         fastScroll = false
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-            index = target
-            drag = 0
+        index = target
+        withAnimation(Self.snapAnimation) {
+            visualIndex = CGFloat(target)
         }
     }
 
@@ -755,7 +595,7 @@ struct HomeView: View {
     private var fastScrollGesture: some Gesture {
         LongPressGesture(minimumDuration: 0.42, maximumDistance: 14)
             .onEnded { _ in
-                guard !fastScroll, !lyricsOpen else { return }
+                guard !fastScroll else { return }
                 fastScroll = true
                 DeckHaptics.tick(intensity: 1.0)
             }
@@ -795,27 +635,13 @@ struct HomeView: View {
               let pos = tracks.firstIndex(where: { $0.id == id }),
               pos != index else { return }
         liveSlot = pos
+        index = pos
         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-            index = pos
+            visualIndex = CGFloat(pos)
         }
     }
 
     // MARK: - 数据
-
-    /// 拉当前曲目的歌词。切歌时 `lyricTrackID` 被清空，这里会重取；
-    /// 同一首歌重复打开面板走 LyricsStore 的缓存，不发请求。
-    private func loadLyrics() async {
-        guard let track = player.current else {
-            lyricLines = []
-            lyricTrackID = nil
-            return
-        }
-        guard lyricTrackID != track.id else { return }
-        lyricLoading = lyricLines.isEmpty
-        defer { lyricLoading = false }
-        lyricLines = await LyricsStore.shared.lines(for: track.id)
-        lyricTrackID = track.id
-    }
 
     private func bootstrap() async {
         #if DEBUG
@@ -869,6 +695,7 @@ struct HomeView: View {
             if list.isEmpty {
                 tracks = []
                 index = 0
+                visualIndex = 0
                 liveSlot = 0
                 failed = "这个歌单里还没有可播放的曲目"
             } else {
@@ -879,6 +706,7 @@ struct HomeView: View {
             isLoading = false
             tracks = []
             index = 0
+            visualIndex = 0
             liveSlot = 0
             failed = error.localizedDescription
         }
@@ -910,6 +738,7 @@ struct HomeView: View {
             pos = found
         }
         index = pos
+        visualIndex = CGFloat(pos)
         liveSlot = pos
     }
 
@@ -922,6 +751,7 @@ struct HomeView: View {
            let slot = Double(raw), !tracks.isEmpty {
             let whole = min(max(Int(slot), 0), tracks.count - 1)
             index = whole
+            visualIndex = CGFloat(whole)
             liveSlot = whole
             debugShift = CGFloat(slot - Double(whole))
         }
@@ -931,15 +761,40 @@ struct HomeView: View {
            let first = tracks.first {
             player.play(track: first, in: tracks, source: source.queueSource)
         }
-
-        // 调试：直接进入歌词模式（模拟器无法合成拖动手势）。
-        if env["HOME_LYRICS"] == "1" {
-            lyricsOpen = true
-            lyricsProgress = 1
-            Task { await loadLyrics() }
-        }
     }
     #endif
+}
+
+// MARK: - 可动画的牌堆
+
+/// 把连续的牌堆位置包成一个 `Animatable` 视图。
+///
+/// 为什么需要这一层：`withAnimation { visualIndex = target }` 里的 `visualIndex` 是
+/// 普通 `@State`，SwiftUI 只会对**渲染属性**（opacity / offset / transform）做逐帧插值，
+/// 传给子视图的普通参数是一次性跳到终点的。实测 `AlbumDeck3D` 的 update 闭包
+/// 在翻页时只被调用一次（progress 12.000000 → 13.000000，中间一个点都没有）。
+///
+/// 实现 `Animatable` 之后，SwiftUI 会把 `animatableData` 从旧值逐帧插值到新值，
+/// 每一帧重建一次 body —— RealityKit 于是拿到了 12.08 / 12.31 / 12.66 … 这样的中间位置。
+private struct AnimatedDeck: View, Animatable {
+    var progress: CGFloat
+    let tracks: [Track]
+    let metrics: DeckMetrics
+    let pressed: Bool
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        AlbumDeck3D(
+            tracks: tracks,
+            progress: progress,
+            metrics: metrics,
+            pressed: pressed
+        )
+    }
 }
 
 // MARK: - 按压反馈

@@ -86,10 +86,4 @@ enum DeckPose {
         let angle = maxAngle * eased
         return d < 0 ? -angle : angle
     }
-
-    /// 歌词模式下第 d 张的位移/倾斜权重：正中那张 1，往外一张线性衰减到 0。
-    /// 乘上全局展开进度，拖到一半时牌堆跟着走到一半。
-    static func lyricsWeight(_ d: CGFloat, progress: CGFloat) -> CGFloat {
-        max(0, 1 - abs(d)) * progress
-    }
 }

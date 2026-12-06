@@ -33,13 +33,9 @@ struct AlbumDeck3D: View {
 
     /// 牌堆当前窗口里的曲目。
     let tracks: [Track]
-    /// 正中那张的连续位置：`index - drag / step`。
+    /// 正中那张的连续位置：`visualIndex - drag / step`。
     let progress: CGFloat
     let metrics: DeckMetrics
-    /// 歌词面板展开进度 0~1。
-    let lyricsProgress: CGFloat
-    /// 只画这一张（歌词模式下正中那张的顶层副本）。`nil` = 画整个窗口。
-    var only: Int?
     /// 正中那张是否被按住（按下时沉一点）。
     var pressed: Bool = false
 
@@ -53,8 +49,6 @@ struct AlbumDeck3D: View {
                 tracks: tracks,
                 progress: progress,
                 metrics: metrics,
-                lyricsProgress: lyricsProgress,
-                only: only,
                 pressed: pressed
             )
         }
@@ -77,8 +71,11 @@ final class DeckSceneModel: ObservableObject {
     /// 侧壁承担了，偏航反而让每条窄边都斜着，看着像一摞被拨歪的牌。
     static let yaw: Float = 0
     /// 盒体厚度占边长的比例。牌堆收紧之后每张只露一条窄边，
-    /// 盒子太厚的话那条边全是侧壁、看不到封面 —— 7% 是「看得出厚度又看得见封面」的平衡点。
-    static let depthRatio: Float = 0.07
+    /// 盒子太厚的话那条边全是侧壁、看不到封面 —— 8.5% 是「看得出厚度又看得见封面」的平衡点。
+    ///
+    /// 从 7% 提到 8.5% 是为了歌名：名字贴在**顶面 / 底面**上，
+    /// 那两块平面的进深就是厚度，7% 时顶面投影只有 21pt，字挤不下。
+    static let depthRatio: Float = 0.085
     /// 相邻两层之间的最小留空。
     /// 阴影平面比盒子大一圈，倾斜后它在 z 方向会多占一点，所以留空比原来宽。
     static let layerGap: Float = 26
@@ -89,10 +86,18 @@ final class DeckSceneModel: ObservableObject {
     /// 有一点圆角能明显降低「CG 感」；太大就变成一张卡片了。
     static let cornerRatio: Float = 0.022
 
-    /// 歌名标签占边长的比例（高度）。贴在正面靠上 / 靠下各一条。
-    static let labelHeightRatio: Float = 0.105
-    /// 标签离盒子上下边缘的距离（占边长的比例）。
-    static let labelInsetRatio: Float = 0.022
+    /// 歌名贴在**顶面 / 底面**上，不是正面。
+    ///
+    /// 牌堆里往上的卡只露出顶面、往下的卡只露出底面 —— 名字写在那两块平面上，
+    /// 正好落在唯一露得出来的地方，像一摞唱片的侧脊。
+    /// 贴在正面反而会被前一张压住大半。
+    ///
+    /// 宽度占盒宽的比例（左右留一点边，避开圆角）。
+    static let labelWidthRatio: Float = 0.92
+    /// 标签高度占**厚度**的比例（上下留一点边，避开圆角）。
+    static let labelFillRatio: Float = 0.92
+    /// 标签沿表面法线抬起多少，避免和盒子表面 z-fighting。
+    static let labelLift: Float = 0.9
     /// 阴影平面比盒子大多少（占边长的比例）。
     static let shadowGrowRatio: Float = 0.12
     /// 阴影最深处的不透明度。
@@ -217,10 +222,11 @@ final class DeckSceneModel: ObservableObject {
             height: side + grow * 2,
             cornerRadius: 0
         )
-        // 标签平面：宽度和盒子一致，高度按比例。
+        // 标签平面：贴在顶面 / 底面上，所以它的「高度」其实是盒子的厚度。
+        // 宽度比盒子窄一点、高度比厚度矮一点，避开圆角。
         labelMesh = MeshResource.generatePlane(
-            width: width,
-            height: side * Self.labelHeightRatio,
+            width: width * Self.labelWidthRatio,
+            height: boxDepth * Self.labelFillRatio,
             cornerRadius: 0
         )
 
@@ -369,23 +375,16 @@ final class DeckSceneModel: ObservableObject {
         tracks: [Track],
         progress: CGFloat,
         metrics: DeckMetrics,
-        lyricsProgress: CGFloat,
-        only: Int?,
         pressed: Bool
     ) {
         syncGeometry(metrics: metrics)
         guard let mesh, let root else { return }
 
         let center = Int(progress.rounded())
-        let wanted: Set<Int>
-        if let only {
-            wanted = [only]
-        } else {
-            // 窗口按「铺满屏幕」算，而不是写死 9 张 —— 牌堆要一路顶到屏幕上下边缘。
-            let lower = max(0, center - reachUp - 1)
-            let upper = min(tracks.count - 1, center + reachDown + 1)
-            wanted = lower <= upper ? Set(lower...upper) : []
-        }
+        // 窗口按「铺满屏幕」算，而不是写死 9 张 —— 牌堆要一路顶到屏幕上下边缘。
+        let lower = max(0, center - reachUp - 1)
+        let upper = min(tracks.count - 1, center + reachDown + 1)
+        let wanted = lower <= upper ? Set(lower...upper) : []
 
         // 滑出窗口的盒子直接回收 —— 大歌单也只持有窗口里这二十来只。
         for (index, box) in boxes where !wanted.contains(index) {
@@ -420,56 +419,53 @@ final class DeckSceneModel: ObservableObject {
             // —— 位姿 ——
             let z = depth(at: d)
             let f = distance / (distance - z)
-            let weight = DeckPose.lyricsWeight(d, progress: lyricsProgress)
             let isCenter = abs(d) < 0.5
 
             // 屏幕坐标 → 世界坐标。y 轴反向（SwiftUI 向下为正，RealityKit 向上为正）。
+            // 按下时整张往下沉 3pt：`pressed` 只在正中那张为真，
+            // 这个位移配上缩小的 4.5%，就是「按下去一点、松手弹回来」。
             let screenY = metrics.centerY + travel(at: d)
                 + (pressed && isCenter ? 3 : 0)
-            // 歌词模式：正中那张向左让位。侧转 70° 之后它的投影宽度约 146pt，
-            // 要让右缘落在 43% 屏宽（歌词列从 44% 开始），中心就得挪到 0.26 屏宽处。
-            let screenX = metrics.width / 2 - metrics.width * 0.24 * weight
-            let worldX = Float(screenX - metrics.width / 2) / f
             let worldY = -Float(screenY - metrics.height / 2) / f
 
             // 实体缩放 = 目标屏幕缩放 / 透视系数 —— 深度带来的缩小被抵消。
-            let target = DeckPose.scale(d) * (1 - 0.30 * weight)
-                * (pressed && isCenter ? 0.955 : 1)
+            let target = DeckPose.scale(d) * (pressed && isCenter ? 0.955 : 1)
             let entityScale = Float(target) / f
 
-            // 朝向：先偏航（露出侧脊），再按牌堆倾角绕 X 轴倒，最后歌词模式绕 Y 轴内倾。
+            // 朝向：先偏航（露出侧脊），再按牌堆倾角绕 X 轴倒。
             // 倾角取负号：SwiftUI 的「正值 = 下沿朝观察者」对应 RealityKit 的负角。
             let qYaw = simd_quatf(angle: Self.yaw * .pi / 180, axis: [0, 1, 0])
             let qTilt = simd_quatf(
                 angle: -Float(DeckPose.tilt(d)) * .pi / 180, axis: [1, 0, 0]
             )
-            let qLyrics = simd_quatf(
-                angle: Float(70 * weight) * .pi / 180, axis: [0, 1, 0]
-            )
 
             box.entity.transform = Transform(
                 scale: SIMD3(repeating: entityScale),
-                rotation: qLyrics * qTilt * qYaw,
-                translation: [worldX, worldY, z]
+                rotation: qTilt * qYaw,
+                translation: [0, worldY, z]
             )
 
-            // 标签让位：信息区（歌名 / 艺人 / 计数）浮在屏幕下半屏，
+            // 标签让位：信息区（歌名 / 艺人 / 计数）浮在屏幕最下方，
             // 卡片上的标签如果正好落在那块区域里，就和它叠成一团。
-            // 所以按标签的**屏幕位置**淡出，而不是按「第几张」——
-            // 顶部标签用它的上沿、底部标签用它的下沿判断，跨进信息区就渐隐。
-            let infoTop = Float(metrics.height) * 0.70
-            let labelSpan = Float(metrics.side) * Self.labelHeightRatio
-            let inset = Float(metrics.side) * Self.labelInsetRatio
+            // 按标签的**屏幕位置**淡出，而不是按「第几张」——
+            // 牌堆一直铺到播放条底下，靠后的卡也会落进信息区。
+            //
+            // 0.62：下方第一张卡的底面落在 70% 屏高，而信息区（歌名 / 艺人 /
+            // 胶囊 + 计数）占 60%~76% —— 两者在空间上必然重叠，没有折中位置。
+            // 当前曲目的信息比"下一首叫什么"更重要，所以让标签先淡出。
+            let infoTop = Float(metrics.height) * 0.62
             let halfHeight = Float(metrics.side) * Float(DeckPose.scale(d)) * 0.5
             let centerScreenY = Float(screenY)
-            let topLabelY = centerScreenY - halfHeight + inset + labelSpan * 0.5
-            let bottomLabelY = centerScreenY + halfHeight - inset - labelSpan * 0.5
 
             box.topLabel.components.set(
-                OpacityComponent(opacity: Self.labelVisibility(y: topLabelY, infoTop: infoTop))
+                OpacityComponent(
+                    opacity: Self.labelVisibility(y: centerScreenY - halfHeight, infoTop: infoTop)
+                )
             )
             box.bottomLabel.components.set(
-                OpacityComponent(opacity: Self.labelVisibility(y: bottomLabelY, infoTop: infoTop))
+                OpacityComponent(
+                    opacity: Self.labelVisibility(y: centerScreenY + halfHeight, infoTop: infoTop)
+                )
             )
         }
     }
@@ -494,24 +490,26 @@ final class DeckSceneModel: ObservableObject {
         shadow.position = [0, 0, -Float(metrics.side) * Self.depthRatio / 2 - 2]
         entity.addChild(shadow)
 
-        // 歌名标签：正面上下各一条。往上的卡只露出顶边、往下的卡只露出底边，
-        // 两条都贴上，无论牌堆往哪边翻都能读到歌名。
-        let labelHeight = Float(metrics.side) * Self.labelHeightRatio
-        let inset = Float(metrics.side) * Self.labelInsetRatio
-        let frontZ = Float(metrics.side) * Self.depthRatio / 2 + 0.6
-
+        // 歌名标签：贴在**顶面**和**底面**上，不是正面。
+        //
+        // 平面网格默认在 XY 平面、法线朝 +Z。绕 X 转 -90° 把法线转到 +Y（顶面），
+        // 转 +90° 转到 -Y（底面）。两个方向都不镜像、文字都正立：
+        // 顶面的局部 +Y 转完朝世界 -Z（远离观察者），倾斜后投影到屏幕上方；
+        // 底面的局部 +Y 转完朝世界 +Z（朝向观察者），同样投影到屏幕上方。
         let topLabel = ModelEntity(
             mesh: labelMesh ?? .generatePlane(width: 1, height: 1),
             materials: [Self.labelMaterial(texture: nil)]
         )
-        topLabel.position = [0, Float(metrics.side) / 2 - inset - labelHeight / 2, frontZ]
+        topLabel.orientation = simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])
+        topLabel.position = [0, Float(metrics.side) / 2 + Self.labelLift, 0]
         entity.addChild(topLabel)
 
         let bottomLabel = ModelEntity(
             mesh: labelMesh ?? .generatePlane(width: 1, height: 1),
             materials: [Self.labelMaterial(texture: nil)]
         )
-        bottomLabel.position = [0, -Float(metrics.side) / 2 + inset + labelHeight / 2, frontZ]
+        bottomLabel.orientation = simd_quatf(angle: .pi / 2, axis: [1, 0, 0])
+        bottomLabel.position = [0, -Float(metrics.side) / 2 - Self.labelLift, 0]
         entity.addChild(bottomLabel)
 
         // `url` / `title` 故意留空：`apply` 靠「记录值 ≠ 曲目值」判断要不要取图 / 重画标签，
@@ -531,10 +529,10 @@ final class DeckSceneModel: ObservableObject {
     static func materials(front: TextureResource?, rim: UIColor) -> [RealityKit.Material] {
         var face = UnlitMaterial(applyPostProcessToneMap: false)
         if let front {
-            face.baseColor = .texture(front)
+            face.color = .init(tint: .white, texture: MaterialParameters.Texture(front))
         } else {
             // 封面还没下载完：先给一个深色占位，不让空盒子亮成一片白。
-            face.baseColor = .color(UIColor(white: 0.10, alpha: 1))
+            face.color = .init(tint: UIColor(white: 0.10, alpha: 1))
         }
 
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -593,19 +591,22 @@ final class DeckSceneModel: ObservableObject {
     }
 
     /// 把歌名画成一张贴图（白字 + 柔和暗影，压在任何封面颜色上都读得出来）。
+    ///
+    /// 这张图会贴在顶面 / 底面上，所以宽高比非常扁（约 11:1）。
+    /// 字号取条高的 58%：再大上下会碰到圆角，再小斜着看就糊了。
     @MainActor
     static func labelTexture(_ text: String, size: CGSize) async -> TextureResource? {
         let key = "\(text)|\(Int(size.width))x\(Int(size.height))"
         if let hit = labelCache[key] { return hit }
 
         let content = Text(text)
-            .font(.system(size: size.height * 0.50, weight: .semibold, design: .rounded))
+            .font(.system(size: size.height * 0.58, weight: .semibold, design: .rounded))
             .foregroundStyle(.white)
             .lineLimit(1)
             .truncationMode(.tail)
-            .shadow(color: .black.opacity(0.75), radius: 5, x: 0, y: 1)
-            .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 3)
-            .padding(.horizontal, size.height * 0.55)
+            .shadow(color: .black.opacity(0.85), radius: 3, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.5), radius: 10, x: 0, y: 2)
+            .padding(.horizontal, size.height * 0.30)
             .frame(width: size.width, height: size.height)
 
         let renderer = ImageRenderer(content: content)
@@ -628,11 +629,11 @@ final class DeckSceneModel: ObservableObject {
         return texture
     }
 
-    /// 给第 index 只盒子的上下两条标签换上歌名贴图。
+    /// 给第 index 只盒子的顶面 / 底面标签换上歌名贴图。
     private func loadTitle(for index: Int, title: String, metrics: DeckMetrics) {
         let size = CGSize(
-            width: metrics.side,
-            height: metrics.side * CGFloat(Self.labelHeightRatio)
+            width: metrics.side * CGFloat(Self.labelWidthRatio),
+            height: metrics.side * CGFloat(Self.depthRatio) * CGFloat(Self.labelFillRatio)
         )
         Task { [weak self] in
             let texture = await Self.labelTexture(title, size: size)

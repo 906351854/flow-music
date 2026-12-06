@@ -114,8 +114,8 @@ Support/
 Views/
   Components/
     AlbumDeck3D.swift      新增 · RealityKit 牌堆（实体、深度排布、取图、材质）
-    DeckPose.swift         新增 · 2D/3D 共用的姿态数学（scale/transit/tilt/lyricsWeight）
-  HomeView.swift           改动 · 牌堆换成 AlbumDeck3D；背景换成 FlowAurora；去掉渐隐遮罩
+    DeckPose.swift         新增 · 2D/3D 共用的姿态数学（scale/transit/tilt）
+  HomeView.swift           改动 · 牌堆换成 AlbumDeck3D；背景换成 FlowAurora；去掉渐隐遮罩与横滑歌词
 Player/
   PlayerService.swift      改动 · 装载 item 前挂 tap（await）
 ```
