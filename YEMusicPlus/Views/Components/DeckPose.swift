@@ -1,52 +1,58 @@
 import SwiftUI
 
-/// 牌堆几何：把「离正中多远」换算成位移 / 缩放 / 倾角 / 透明度。
+/// 牌堆几何：把「离正中多远」换算成缩放 / 倾角。
 ///
 /// 这套数是牌堆的**设计**部分，和怎么画无关 —— 早先的 2D 版本和现在的真 3D 版本
-/// 共用同一份，所以换渲染后端不会改手感：卡片之间的间距、逐级缩小、倾角曲线、
-/// 淡出节奏全部保持原样，3D 只是换了一种方式把它们画出来。
+/// 共用同一份，所以换渲染后端不会改手感。
+///
+/// ## 排版参照的是「一摞唱片摊在眼前」，不是 coverflow
+/// - 正中那张最大、正面朝你，占屏宽约 85%；
+/// - 往上是压得很平的一条条窄边（46 / 42 / 38 … pt），一路顶到导航栏底下；
+/// - 往下头一张露出得多（约 92pt），之后迅速收紧（56 / 44 / 36 …），一路压到播放条底下；
+/// - **上下都不做渐隐** —— 牌堆是拉通整个页面的，边缘不该有雾。
+///
+/// 位移不写死在这里：每张卡露出多少是由「目标条带高度」反解出来的，
+/// 而反解要用到真实的投影轮廓（跟缩放 / 倾角 / 深度都有关），
+/// 所以放在 `DeckSceneModel` 里和网格一起算 —— 见 `AlbumDeck3D.swift`。
 struct DeckMetrics {
     let width: CGFloat
     let height: CGFloat
     let side: CGFloat
     let centerY: CGFloat
-    let step: CGFloat
+    /// 手指往上拖这么多算翻一张（露出的是下方那张，它露得宽）。
+    let stepDown: CGFloat
+    /// 手指往下拖这么多算翻一张（露出的是上方那张，它只露一条窄边）。
+    let stepUp: CGFloat
 
     init(size: CGSize) {
         width = size.width
         height = size.height
-        // 牌堆比之前大一圈，左右各留 30pt 左右，接近通屏。
-        side = max(150, min(size.width - 62, size.height * 0.38, 340))
-        centerY = size.height * 0.40
-        // 间距拉开：相邻两张露出的卡边更宽，才看得出「一摞」而不是「一张」。
-        step = max(58, side * 0.34)
+        // 正中那张接近通屏：左右各留 30pt。
+        side = max(150, min(size.width - 60, size.height * 0.40, 360))
+        // 参考图里正中那张的中心在屏高 47% 左右 —— 下面留给信息区，上面留给标题。
+        centerY = size.height * 0.47
+        // 两侧露出的宽度不同，手指距离跟着分开算，拖多少牌就走多少，两个方向都跟手。
+        // 数值取的是反解出来的第一张位移（side=360 时约 64 / 100pt），差一点点不影响手感。
+        stepUp = max(40, side * 0.18)
+        stepDown = max(64, side * 0.28)
     }
 
-    /// 纵向位移。用等比衰减累加：相邻两张靠得开，越往后越挤，
-    /// 于是后半摞牌会叠得更紧，屏幕上看起来就是一摞由疏到密的卡片。
-    func travel(_ d: CGFloat) -> CGFloat {
-        let n = abs(d)
-        guard n > 0.0001 else { return 0 }
-        let falloff: CGFloat = 0.84
-        var distance = step * (1 - pow(falloff, n)) / (1 - falloff)
-        // 交棒时两张卡各往外让 26% 的步长，把重叠从 64% 压到 40% 左右 ——
-        // 角度收小之后卡片投影变高，不让这一步就会在同一位置叠死。
-        let f = abs(d - d.rounded()) / 0.5
-        distance += step * 0.26 * f * f
-        return d > 0 ? distance : -distance
+    /// 这次拖动该用哪一侧的步长。位移为 0 时无所谓（`progress == index`）。
+    func step(for drag: CGFloat) -> CGFloat {
+        drag < 0 ? stepDown : stepUp
     }
 }
 
 /// 单张卡的姿态。`d` = 这张卡离正中多少张（带符号，往下为正）。
 enum DeckPose {
 
-    /// 缩放：正中 1.08，往后每张乘 0.75。
+    /// 缩放：正中 1.0，往后每张乘 0.94 —— 参考图里往上的窄边只窄一点点，
+    /// 整摞牌始终是「一摞等宽的唱片」，不是一摞越缩越小的卡片。
     static func scale(_ d: CGFloat) -> CGFloat {
-        let n = min(abs(d), 4)
-        let base = 1.08 * pow(0.75, n)
-        // 交棒瞬间（正停在两张之间）两张卡大小一样、都接近正面，叠着像双重曝光。
-        // 让它们一起退 7%，谁都别在那一刻「等于中心那张」。两端导数为 0，不会抖。
-        return base * (1 - 0.07 * transit(d))
+        let n = min(abs(d), 8)
+        // 交棒瞬间（正停在两张之间）两张卡大小一样，叠着像双重曝光，让它们一起退 5%。
+        // 两端导数为 0，不会抖。
+        return pow(0.94, n) * (1 - 0.05 * transit(d))
     }
 
     /// 0 = 正好停在一张上，1 = 正停在两张正中间。
@@ -55,32 +61,24 @@ enum DeckPose {
         return f * f
     }
 
-    /// 翻转角：正中 0°，紧邻那张约 37°，第二张 59°，再往外 62° 封顶。
+    /// 翻转角：**上下不对称** —— 往上的压得更平（58°，只露窄窄一条），
+    /// 往下的收得少（44°，头一张要露出大半个封面）。参考图就是这个比例。
     ///
-    /// 用 smoothstep 把「开始转」推迟到偏离 0.10 张之后，中心那一段几乎保持正面，
-    /// 角度等卡片已经拉开距离了才追上来：中间是摊开的，两头才卷起来。
-    /// 两端导数为 0，所以过渡处没有折角。
+    /// 用 smoothstep 把「开始转」推迟到偏离 0.10 张之后，中心那一段保持正面，
+    /// 角度等卡片已经拉开距离了才追上来。两端导数为 0，过渡处没有折角。
     ///
     /// 符号约定（2D 与 3D 共用）：**正值 = 往下倒**，即卡片的下沿朝观察者转过来。
     static func tilt(_ d: CGFloat) -> CGFloat {
         let n = min(abs(d), 3)
         let start: CGFloat = 0.10        // 离开中心这么多才开始有角度
-        let full: CGFloat = 1.70         // 到这里到达最大角
-        let maxAngle: CGFloat = 62       // 侧立的上限：再大会缩成一条板
+        let full: CGFloat = 1.30         // 到这里到达最大角
+        let maxAngle: CGFloat = d < 0 ? 58 : 44
 
         guard n > start else { return 0 }
         let t = min((n - start) / (full - start), 1)
         let eased = t * t * (3 - 2 * t)  // smoothstep
         let angle = maxAngle * eased
         return d < 0 ? -angle : angle
-    }
-
-    /// 越往外越淡。前两张保持全实 —— 它们才是「一摞牌」的轮廓，
-    /// 再往后已经开始侧立，全部实心叠起来像一扇百叶窗而不是一叠专辑。
-    static func fade(_ d: CGFloat) -> Double {
-        let n = abs(d)
-        guard n > 1.6 else { return 1 }
-        return max(0, 1 - Double(n - 1.6) * 0.62)
     }
 
     /// 歌词模式下第 d 张的位移/倾斜权重：正中那张 1，往外一张线性衰减到 0。

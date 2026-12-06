@@ -278,13 +278,14 @@ struct HomeView: View {
             // 牌堆单独一层、通屏铺满：卡片可以一路滑到状态栏和标签栏底下。
             GeometryReader { geo in
                 let metrics = DeckMetrics(size: geo.size)
-                let progress = CGFloat(index) - drag / metrics.step + debugShift
+                let progress = CGFloat(index) - drag / metrics.step(for: drag) + debugShift
                 ZStack {
                     // 三层结构不变：两侧专辑（底）→ 歌词 + 全屏模糊（中）→ 正中专辑（顶）。
                     // 收起歌词时中层的 opacity 是 0、顶层和牌堆画法一致，看不出分层。
                     //
                     // 牌堆本身是**真 3D**（RealityKit 渲染的有厚度的专辑盒），
-                    // 卡片之间的间距、缩放、倾角、淡出全部沿用 `DeckPose` 那套数。
+                    // 卡片之间的间距、缩放、倾角全部沿用 `DeckPose` 那套数。
+                    // 上下都不做渐隐 —— 牌堆是拉通整个页面的，一路顶到导航栏和播放条底下。
                     AlbumDeck3D(
                         tracks: tracks,
                         progress: progress,
@@ -293,7 +294,6 @@ struct HomeView: View {
                         pressed: centerPressed
                     )
                     .frame(width: metrics.width, height: metrics.height)
-                    .mask(deckMask(metrics))
                     // 点正中封面以上的空白 = 翻到上一张，以下 = 下一张。
                     //
                     // 只翻页、不播放 —— 相当于按了一下方向键，按了正中那张才是回车。
@@ -341,9 +341,6 @@ struct HomeView: View {
 
             infoLayer
         }
-        // 顶边 / 底边的压暗交给系统的 soft 边缘效果（iOS 26 原生），不再自己画渐变。
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
         // 吸附到新的一张时给一次稍重的撞击。
         .sensoryFeedback(.impact(weight: .light, intensity: 0.85), trigger: index)
         // 长按后没拖就松手时，拖动手势的 onEnded 不会跑，快速模式会残留 ——
@@ -375,28 +372,6 @@ struct HomeView: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
         }
         .allowsHitTesting(false)
-    }
-
-    /// 只做底部渐隐。顶部不再遮罩 —— 卡片本来就该滑到状态栏底下，
-    /// 那儿有渐变压暗，边缘才是连着的。
-    private func deckMask(_ m: DeckMetrics) -> some View {
-        func at(_ k: CGFloat) -> CGFloat {
-            min(1.0, max(0.001, (m.centerY + m.side * k) / m.height))
-        }
-
-        return LinearGradient(
-            stops: [
-                .init(color: .black, location: 0),
-                .init(color: .black, location: at(0.58)),
-                // 底部渐隐收着点：之前 0.62/0.18 淡得太狠，第二张就快看不见了。
-                .init(color: .black.opacity(0.78), location: at(0.82)),
-                .init(color: .black.opacity(0.46), location: at(1.00)),
-                .init(color: .black.opacity(0.10), location: at(1.14)),
-                .init(color: .clear, location: at(1.24)),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
     }
 
     // MARK: - 正中封面的点击区
@@ -486,6 +461,10 @@ struct HomeView: View {
             .frame(width: width)
         }
         .multilineTextAlignment(.center)
+        // 牌堆拉通整个页面之后，这段文字直接压在下方露出的封面上，
+        // 不再有一层渐隐垫底 —— 靠文字自己的投影保证任何封面颜色上都读得清。
+        .shadow(color: .black.opacity(0.75), radius: 10, y: 2)
+        .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
     }
 
     private func counter(_ slot: Int) -> some View {
@@ -497,6 +476,7 @@ struct HomeView: View {
         }
         .font(.system(size: 11, weight: .semibold, design: .rounded))
         .monospacedDigit()
+        .shadow(color: .black.opacity(0.7), radius: 6, y: 1)
     }
 
     // MARK: - 背景
@@ -659,7 +639,8 @@ struct HomeView: View {
 
                     // 每越过一张卡就打一个轻点 —— 手指滑动的过程中就该有反馈，
                     // 而不是等松手吸附那一下才震。
-                    let slot = Int((CGFloat(index) - offset * gain / m.step).rounded())
+                    let moved = offset * gain
+                    let slot = Int((CGFloat(index) - moved / m.step(for: moved)).rounded())
                     let clamped = min(max(slot, 0), tracks.count - 1)
                     if clamped != tickSlot {
                         tickSlot = clamped
@@ -676,7 +657,7 @@ struct HomeView: View {
                 case .horizontal:
                     finishLyricsDrag(value)
                 case .vertical:
-                    endVerticalDrag(value, step: m.step)
+                    endVerticalDrag(value, metrics: m)
                 case nil:
                     break
                 }
@@ -720,13 +701,18 @@ struct HomeView: View {
     }
 
     /// 竖向拖动的松手结算（从 deckDrag 拆出来，让横向/竖向各管各的）。
-    private func endVerticalDrag(_ value: DragGesture.Value, step: CGFloat) {
+    private func endVerticalDrag(_ value: DragGesture.Value, metrics m: DeckMetrics) {
         guard !tracks.isEmpty else { return }
 
         // 回到预测位移：松手那一刻系统会预测手指的落点，轻扫也能稳稳翻一张，
         // 比只看实际位移顺手。灵敏度靠两层压住 ——
         // 普通模式一次最多 2 张；慢拖必须真的越过半张才算数（预测值小，取整后是 0）。
-        let raw = -(value.predictedEndTranslation.height * (fastScroll ? 1.9 : 1.0)) / step
+        //
+        // 步长按方向取：上下两侧露出的宽度不同（下方那张露出得多），
+        // 用同一个步长的话，往下拖会明显比往上拖发沉。
+        let predicted = value.predictedEndTranslation.height * (fastScroll ? 1.9 : 1.0)
+        let step = m.step(for: predicted != 0 ? predicted : value.translation.height)
+        let raw = -predicted / step
         var stepCount = Int(raw.rounded())
         if !fastScroll, abs(stepCount) < 1 {
             // 慢拖没过半张，但手上有明显的快扫速度 → 认 1 张。

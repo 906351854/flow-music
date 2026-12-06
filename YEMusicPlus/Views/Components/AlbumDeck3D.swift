@@ -19,14 +19,15 @@ import simd
 /// 实测：白 (255,255,255)、红 (255,1,0)，与源图一致。
 ///
 /// **2. 相邻两张卡会互相穿插，必须做深度分层。**
-/// 牌堆相邻两张倾角差 25°、屏幕间距只有 94pt，直接摆在同一深度会穿模
+/// 牌堆收紧之后相邻两张几乎完全重叠，直接摆在同一深度会穿模
 /// （2D 时代靠 `zIndex` 硬压，所以看不出来）。
-/// `depthSchedule` 按「逐张严格分层」求解 z，并用脚本对 292 对卡片验证过不穿插。
+/// `depthSchedule` 按「逐张严格分层」求解 z；上下两侧倾角不同，所以各排一份。
 ///
-/// **3. 屏幕尺寸靠实体缩放反向补偿，保持改造前的布局。**
-/// z 越深透视把卡片压得越小，所以实体缩放取 `scale(d) / f`（`f` = 该深度的透视系数），
-/// 位置同理除以 `f`。屏幕上的大小和位置与改造前完全一致，
-/// 只多出真实透视带来的梯形（近边比远边大 8~18%）。
+/// **3. 每张卡露出多少，是按目标条带反解出来的，不是写死的位移公式。**
+/// 早期用「等比衰减」的位移公式，实测发现倾角快速变化时投影高度跟着缩水，
+/// 会把可见条带吃掉（第二张只剩 3.8pt）。
+/// 现在给一串目标条带高度（参考图量出来的：上 46/42/38…，下 92/56/44…），
+/// 用真实投影轮廓反解每张卡该在哪 —— 屏幕上的条带高度于是与目标逐张一致。
 struct AlbumDeck3D: View {
 
     /// 牌堆当前窗口里的曲目。
@@ -69,28 +70,49 @@ struct AlbumDeck3D: View {
 final class DeckSceneModel: ObservableObject {
 
     /// 相机竖直视场角。30° 相当于中长焦：梯形明显但不过火。
-    /// 试过 40°，倾角大的卡片近边会被拉得很夸张。
     static let fov: Float = 30
-    /// 恒定偏航角：让左侧脊始终可见（不偏航的话侧脊投影宽度为零）。
-    static let yaw: Float = 18
-    /// 盒体厚度占边长的比例。
-    static let depthRatio: Float = 0.14
+    /// 恒定偏航角。**取 0**：整摞牌正对屏幕，窄边是水平的（参考图就是这样）。
+    /// 早先给 16° 是为了让左侧脊露出来，但牌堆收紧之后厚度已经由顶 / 底面那条
+    /// 侧壁承担了，偏航反而让每条窄边都斜着，看着像一摞被拨歪的牌。
+    static let yaw: Float = 0
+    /// 盒体厚度占边长的比例。牌堆收紧之后每张只露一条窄边，
+    /// 盒子太厚的话那条边全是侧壁、看不到封面 —— 7% 是「看得出厚度又看得见封面」的平衡点。
+    static let depthRatio: Float = 0.07
     /// 相邻两层之间的最小留空。
     static let layerGap: Float = 14
-    /// 深度排布算到第几层（窗口里最多到 |d| = 4.5）。
-    static let maxLayers = 5
+    /// 深度排布算到第几层。
+    static let maxLayers = 10
 
     /// 各面的明暗系数。0=正面 1=顶 2=背 3=底 4=右 5=左。
     /// 侧面全部关 tone map，所以这些系数就是屏幕上真实的明暗比。
     /// 左侧脊取 1.00（受光最足、最常被看到），顶面次之，底/右/背依次压暗。
     static let faceTone: [Float] = [1, 0.80, 0.42, 0.62, 0.52, 1.00]
 
+    /// 目标可见条带（side = 360 时的 pt 值，按 side 等比缩放）。
+    /// 往上是压得很平的一条条窄边；往下头一张露出大半个封面，之后迅速收紧。
+    static let stripUp: [CGFloat] = [46, 42, 38, 35, 32, 30, 28, 26, 24, 22]
+    static let stripDown: [CGFloat] = [92, 56, 44, 36, 30, 26, 22, 20, 18, 16]
+    /// 条带表是按多大的边长量的。
+    static let stripReferenceSide: CGFloat = 360
+    /// 交棒时两张卡各往外让开多少（以该层条带宽度为单位）。
+    /// 收紧之后两张卡几乎完全重叠，不让一下的话交棒那一瞬会叠成一团。
+    /// 0.8 是光栅化量化后定的：再小，接缝面积明显变大；再大，交棒时卡片会「弹」一下。
+    static let transitPush: CGFloat = 0.8
+
     private var root: Entity?
     private var camera: PerspectiveCamera?
     private var mesh: MeshResource?
     /// 网格是按哪一年的 `side` 建的。变了就得重建（转屏、灵动岛变化）。
     private var meshSide: CGFloat = 0
-    private var schedule: [Float] = [0]
+    private var distance: Float = 1
+    private var scheduleUp: [Float] = [0]
+    private var scheduleDown: [Float] = [0]
+    private var travelUp: [CGFloat] = [0]
+    private var travelDown: [CGFloat] = [0]
+    private var stripScale: CGFloat = 1
+    /// 往上 / 往下各要铺多少张才够盖住屏幕（不含交棒余量）。
+    private var reachUp = 6
+    private var reachDown = 6
     private var boxes: [Int: Box] = [:]
 
     private struct Box {
@@ -102,7 +124,10 @@ final class DeckSceneModel: ObservableObject {
     }
 
     /// 纹理按 URL 缓存：同一张封面在窗口里进出多次不必重新生成。
+    /// 窗口铺满屏幕之后同时持有二十来张，不设上限的话翻一遍大歌单就把内存吃光。
     private static var textureCache: [URL: TextureResource] = [:]
+    private static var textureOrder: [URL] = []
+    private static let textureLimit = 48
 
     // MARK: 搭建
 
@@ -127,7 +152,7 @@ final class DeckSceneModel: ObservableObject {
         Float(height) / (2 * tan(Self.fov * .pi / 360))
     }
 
-    /// 卡片边长变了才重建网格、相机位置和深度排布。
+    /// 卡片边长变了才重建网格、相机位置、深度排布和位移表。
     private func syncGeometry(metrics: DeckMetrics) {
         guard metrics.side != meshSide else { return }
         meshSide = metrics.side
@@ -144,9 +169,12 @@ final class DeckSceneModel: ObservableObject {
             splitFaces: true
         )
 
-        let distance = Self.cameraDistance(height: metrics.height)
+        distance = Self.cameraDistance(height: metrics.height)
         camera?.position = [0, 0, distance]
-        schedule = Self.depthSchedule(side: metrics.side, distance: distance)
+        scheduleUp = Self.depthSchedule(side: metrics.side, distance: distance, sign: -1)
+        scheduleDown = Self.depthSchedule(side: metrics.side, distance: distance, sign: 1)
+        stripScale = metrics.side / Self.stripReferenceSide
+        solveTravel(metrics: metrics)
 
         // 网格尺寸变了，旧盒子的网格对不上，整体重建。
         for (_, box) in boxes { box.entity.removeFromParent() }
@@ -158,7 +186,7 @@ final class DeckSceneModel: ObservableObject {
     /// 卡片在 z 方向占的宽度由三项构成（`R = Rx(-倾角)·Ry(偏航)` 的 z 行）：
     /// `半宽·cos(倾角)·sin(偏航) + 半高·sin(倾角) + 半厚·cos(倾角)·cos(偏航)`。
     /// 而实体尺寸又依赖深度（透视补偿），所以用不动点迭代求解。
-    static func depthSchedule(side: CGFloat, distance: Float) -> [Float] {
+    static func depthSchedule(side: CGFloat, distance: Float, sign: CGFloat) -> [Float] {
         let s = Float(side)
         let boxDepth = s * depthRatio
         let width = s / cos(yaw * .pi / 180)
@@ -177,10 +205,11 @@ final class DeckSceneModel: ObservableObject {
         var zs: [Float] = [0]
         var extents: [Float] = [extent(0, 0)]
         for k in 1...maxLayers {
+            let d = sign * CGFloat(k)
             var z = zs[k - 1] - extents[k - 1] - 200
             var e: Float = 0
             for _ in 0..<80 {
-                e = extent(z, CGFloat(k))
+                e = extent(z, d)
                 z = zs[k - 1] - extents[k - 1] - e - layerGap
             }
             zs.append(z)
@@ -193,9 +222,88 @@ final class DeckSceneModel: ObservableObject {
     private func depth(at d: CGFloat) -> Float {
         let n = min(abs(d), CGFloat(Self.maxLayers))
         let i = Int(n)
-        guard i < Self.maxLayers else { return schedule[Self.maxLayers] }
-        let f = Float(n - CGFloat(i))
-        return schedule[i] + (schedule[i + 1] - schedule[i]) * f
+        let table = d < 0 ? scheduleUp : scheduleDown
+        guard i < Self.maxLayers else { return table[Self.maxLayers] }
+        return table[i] + (table[i + 1] - table[i]) * Float(n - CGFloat(i))
+    }
+
+    // MARK: 投影轮廓与位移反解
+
+    /// 第 d 张卡（位移取 0 时）轮廓相对**自身屏幕中心**的上下边界。
+    /// 只取决于缩放 / 倾角 / 深度，与位移无关 —— 所以能拿它反解位移。
+    private func silhouette(d: CGFloat, metrics: DeckMetrics) -> (top: CGFloat, bottom: CGFloat) {
+        let z = depth(at: d)
+        let scale = Float(DeckPose.scale(d)) / (distance / (distance - z))
+        let width = Float(metrics.side) / cos(Self.yaw * .pi / 180)
+        let height = Float(metrics.side)
+        let boxDepth = height * Self.depthRatio
+        let q = simd_quatf(angle: -Float(DeckPose.tilt(d)) * .pi / 180, axis: [1, 0, 0])
+            * simd_quatf(angle: Self.yaw * .pi / 180, axis: [0, 1, 0])
+
+        var top = CGFloat.greatestFiniteMagnitude
+        var bottom = -CGFloat.greatestFiniteMagnitude
+        for sx: Float in [-1, 1] {
+            for sy: Float in [-1, 1] {
+                for sz: Float in [-1, 1] {
+                    let local = SIMD3<Float>(
+                        sx * width / 2 * scale,
+                        sy * height / 2 * scale,
+                        sz * boxDepth / 2 * scale
+                    )
+                    let p = q.act(local)
+                    let f = distance / (distance - (p.z + z))
+                    // 世界 y = 0 对应屏幕中线，所以这里算出来的就是「相对自身中心」的偏移。
+                    let screenY = -CGFloat(p.y) * CGFloat(f)
+                    top = min(top, screenY)
+                    bottom = max(bottom, screenY)
+                }
+            }
+        }
+        return (top, bottom)
+    }
+
+    /// 按目标条带反解每张卡的位移。
+    ///
+    /// 往上一张的可见条带 = 它的顶边 − 前一张的顶边；把目标条带代进去就能逐张推出位移。
+    /// 往下同理，用底边。位移表只和网格尺寸有关，尺寸不变就不重算。
+    private func solveTravel(metrics: DeckMetrics) {
+        travelUp = [0]
+        travelDown = [0]
+        var reach = 1
+        for k in 1...Self.maxLayers {
+            let previous = silhouette(d: -CGFloat(k - 1), metrics: metrics)
+            let current = silhouette(d: -CGFloat(k), metrics: metrics)
+            travelUp.append(travelUp[k - 1] + (current.top - previous.top)
+                           + Self.stripUp[k - 1] * stripScale)
+
+            let previousDown = silhouette(d: CGFloat(k - 1), metrics: metrics)
+            let currentDown = silhouette(d: CGFloat(k), metrics: metrics)
+            travelDown.append(travelDown[k - 1] + (previousDown.bottom - currentDown.bottom)
+                              + Self.stripDown[k - 1] * stripScale)
+
+            // 这一张的边已经出屏了，就不必再往后铺。
+            let top = metrics.centerY - travelUp[k] + current.top
+            let bottom = metrics.centerY + travelDown[k] + currentDown.bottom
+            if top > 0 { reachUp = k + 1 }
+            if bottom < metrics.height { reachDown = k + 1 }
+            reach = k
+        }
+        reachUp = min(reachUp + 1, Self.maxLayers)
+        reachDown = min(reachDown + 1, Self.maxLayers)
+        _ = reach
+    }
+
+    /// 第 d 张卡的纵向位移。整数点用反解出来的表，中间线性插值，
+    /// 再叠加交棒时两张卡各自往外让的那一段。
+    private func travel(at d: CGFloat) -> CGFloat {
+        let n = min(abs(d), CGFloat(Self.maxLayers))
+        let i = min(Int(n), Self.maxLayers - 1)
+        let table = d < 0 ? travelUp : travelDown
+        let strips = d < 0 ? Self.stripUp : Self.stripDown
+        var base = table[i] + (table[i + 1] - table[i]) * (n - CGFloat(i))
+        base += strips[min(i, strips.count - 1)] * stripScale * Self.transitPush
+            * DeckPose.transit(d)
+        return d < 0 ? -base : base
     }
 
     // MARK: 每帧
@@ -216,18 +324,17 @@ final class DeckSceneModel: ObservableObject {
         if let only {
             wanted = [only]
         } else {
-            let lower = max(0, center - 4)
-            let upper = min(tracks.count - 1, center + 4)
+            // 窗口按「铺满屏幕」算，而不是写死 9 张 —— 牌堆要一路顶到屏幕上下边缘。
+            let lower = max(0, center - reachUp - 1)
+            let upper = min(tracks.count - 1, center + reachDown + 1)
             wanted = lower <= upper ? Set(lower...upper) : []
         }
 
-        // 滑出窗口的盒子直接回收 —— 大歌单也只持有这 9 只。
+        // 滑出窗口的盒子直接回收 —— 大歌单也只持有窗口里这二十来只。
         for (index, box) in boxes where !wanted.contains(index) {
             box.entity.removeFromParent()
             boxes[index] = nil
         }
-
-        let distance = Self.cameraDistance(height: metrics.height)
 
         for index in wanted {
             guard tracks.indices.contains(index) else { continue }
@@ -254,9 +361,11 @@ final class DeckSceneModel: ObservableObject {
             let isCenter = abs(d) < 0.5
 
             // 屏幕坐标 → 世界坐标。y 轴反向（SwiftUI 向下为正，RealityKit 向上为正）。
-            let screenY = metrics.centerY + metrics.travel(d)
+            let screenY = metrics.centerY + travel(at: d)
                 + (pressed && isCenter ? 3 : 0)
-            let screenX = metrics.width / 2 - metrics.width * 0.8 * weight
+            // 歌词模式：正中那张向左让位。侧转 70° 之后它的投影宽度约 146pt，
+            // 要让右缘落在 43% 屏宽（歌词列从 44% 开始），中心就得挪到 0.26 屏宽处。
+            let screenX = metrics.width / 2 - metrics.width * 0.24 * weight
             let worldX = Float(screenX - metrics.width / 2) / f
             let worldY = -Float(screenY - metrics.height / 2) / f
 
@@ -280,9 +389,6 @@ final class DeckSceneModel: ObservableObject {
                 rotation: qLyrics * qTilt * qYaw,
                 translation: [worldX, worldY, z]
             )
-            box.entity.components.set(
-                OpacityComponent(opacity: Float(DeckPose.fade(d)))
-            )
         }
     }
 
@@ -291,7 +397,6 @@ final class DeckSceneModel: ObservableObject {
     private func makeBox(track: Track, mesh: MeshResource) -> Box {
         let rim = Self.rimColor(for: track.coverURL)
         let entity = ModelEntity(mesh: mesh, materials: Self.materials(front: nil, rim: rim))
-        entity.components.set(OpacityComponent(opacity: 1))
         // `url` 故意留空：`apply` 靠「记录的地址 ≠ 曲目地址」判断要不要取图，
         // 这里填了地址就等于声明「已经取过」，纹理永远不会被加载。
         return Box(entity: entity, url: nil, rim: rim)
@@ -366,12 +471,22 @@ final class DeckSceneModel: ObservableObject {
                     withName: "cover-\(url.lastPathComponent)",
                     options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)
                 )
-                if let texture { Self.textureCache[url] = texture }
+                if let texture { Self.cache(texture, for: url) }
             }
 
             guard boxes[index]?.url == url else { return }
             boxes[index]?.rim = rim
             setMaterials(Self.materials(front: texture, rim: rim), for: index)
+        }
+    }
+
+    /// 先进先出地淘汰旧纹理。盒子自己持有材质，从缓存里删掉不影响已经在画的那些。
+    private static func cache(_ texture: TextureResource, for url: URL) {
+        if textureCache[url] == nil { textureOrder.append(url) }
+        textureCache[url] = texture
+        while textureOrder.count > textureLimit {
+            let stale = textureOrder.removeFirst()
+            textureCache[stale] = nil
         }
     }
 }
