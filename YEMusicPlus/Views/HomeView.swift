@@ -47,6 +47,8 @@ struct HomeView: View {
     /// 长按进入的「快速翻牌」模式：同样的手指距离翻更多张，
     /// 用来在大歌单里快速巡航。松手即退出。
     @State private var fastScroll = false
+    /// 正中那张是否被按住 —— 透传给 3D 牌堆做下沉回弹。
+    @State private var centerPressed = false
 
     // MARK: 歌词模式（在任意位置横滑）
 
@@ -74,9 +76,11 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                // 底色（含当前封面糊成的环境雾）已内置进 AppBackground ——
-                // 主页和其他界面共用同一份渲染，颜色天然统一。
-                AppBackground()
+                // 动态弥散流光：颜色取自正在播放曲目的封面主题色，
+                // 播放时跟着实时音频的能量 / 低频 / 节拍律动。
+                // 只在首页用 —— 其他页面仍是静态的 AppBackground，
+                // 免得每屏都在跑全屏着色器。
+                FlowAurora()
 
                 content
             }
@@ -193,6 +197,11 @@ struct HomeView: View {
 
     @ViewBuilder
     private var content: some View {
+        deckContent
+    }
+
+    @ViewBuilder
+    private var deckContent: some View {
         if isLoading && tracks.isEmpty {
             loadingState
         } else if let failed, tracks.isEmpty {
@@ -271,24 +280,52 @@ struct HomeView: View {
                 let metrics = DeckMetrics(size: geo.size)
                 let progress = CGFloat(index) - drag / metrics.step + debugShift
                 ZStack {
-                    // 三层结构：两侧专辑（底）→ 歌词 + 全屏模糊（中）→ 正中专辑（顶）。
+                    // 三层结构不变：两侧专辑（底）→ 歌词 + 全屏模糊（中）→ 正中专辑（顶）。
                     // 收起歌词时中层的 opacity 是 0、顶层和牌堆画法一致，看不出分层。
-                    deck(metrics, progress: progress)
-                        // 点正中封面以上的空白 = 翻到上一张，以下 = 下一张。
-                        //
-                        // 只翻页、不播放 —— 相当于按了一下方向键，按了正中那张才是回车。
-                        // 用户用它精确定位：点一下挪一张，看到想听的翻到正中再点它。
-                        .onTapGesture(count: 1, coordinateSpace: .local) { loc in
-                            slide(loc.y < metrics.centerY ? -1 : 1)
-                        }
+                    //
+                    // 牌堆本身是**真 3D**（RealityKit 渲染的有厚度的专辑盒），
+                    // 卡片之间的间距、缩放、倾角、淡出全部沿用 `DeckPose` 那套数。
+                    AlbumDeck3D(
+                        tracks: tracks,
+                        progress: progress,
+                        metrics: metrics,
+                        lyricsProgress: lyricsProgress,
+                        pressed: centerPressed
+                    )
+                    .frame(width: metrics.width, height: metrics.height)
+                    .mask(deckMask(metrics))
+                    // 点正中封面以上的空白 = 翻到上一张，以下 = 下一张。
+                    //
+                    // 只翻页、不播放 —— 相当于按了一下方向键，按了正中那张才是回车。
+                    // 用户用它精确定位：点一下挪一张，看到想听的翻到正中再点它。
+                    .onTapGesture(count: 1, coordinateSpace: .local) { loc in
+                        slide(loc.y < metrics.centerY ? -1 : 1)
+                    }
 
                     // 歌词层：铺满整个舞台 —— 系统材质 + 同源环境羽化罩 + 滚动歌词，
                     // 盖在两侧专辑之上。打开后才接收点击（点行跳进度、右滑收回）。
                     lyricsLayer(metrics)
 
-                    // 正中那张提到最顶层，盖在歌词层上面 —— 歌词展开时它往左
-                    // 挪开并大幅内倾，两侧的专辑则留在雾底下。
-                    centerCard(metrics, progress: progress)
+                    // 歌词展开时正中那张要浮在雾之上：单独一个 3D 视图只画它。
+                    // 位姿和牌堆里那张逐像素一致，交叉过渡无痕。
+                    // 平时不创建 —— 收起状态下它是完全透明的。
+                    if lyricsProgress > 0.002 {
+                        AlbumDeck3D(
+                            tracks: tracks,
+                            progress: progress,
+                            metrics: metrics,
+                            lyricsProgress: lyricsProgress,
+                            only: Int(progress.rounded()),
+                            pressed: centerPressed
+                        )
+                        .frame(width: metrics.width, height: metrics.height)
+                        .opacity(Double(lyricsProgress))
+                        .allowsHitTesting(false)
+                    }
+
+                    // 3D 牌堆不参与命中测试：正中那张的点击区用一块透明按钮罩出来，
+                    // 尺寸和位置与改造前一致（side × scale(0)，圆心在 centerY）。
+                    centerHitTarget(metrics, center: Int(progress.rounded()))
                 }
                 // 滑动手势挂在整块舞台上，而不是只挂在牌堆上 ——
                 // 以前手指必须落在封面上才拖得动，看着像「按住封面才肯走」，
@@ -296,6 +333,9 @@ struct HomeView: View {
                 // 现在空白处、雾上、歌词上都认：往左滑开歌词，往右滑收回。
                 .contentShape(Rectangle())
                 .simultaneousGesture(deckDrag(metrics))
+                // 「长按快速翻牌」也上移到这里：牌堆现在是 RealityKit 视图，
+                // 挂在它上面会被 3D 视图截走，挂在整块舞台上才和以前一样灵敏。
+                .simultaneousGesture(fastScrollGesture)
             }
             .ignoresSafeArea()
 
@@ -337,80 +377,6 @@ struct HomeView: View {
         .allowsHitTesting(false)
     }
 
-    /// 一摞卡片。只在正中那张附近渲染 9 张，其余靠 offset 推到屏外。
-    /// 歌单有几千首也只创建这 9 张 —— 这是「大歌单不卡」的第一道闸。
-    ///
-    /// 正中那张在这里和在最顶层各画一份：动画（轻点翻页的滑动）全靠
-    /// ForEach 里稳定的卡片身份做 offset 插值 —— 摘出去就会变成原地换图的硬切。
-    /// 顶层那份平时 opacity 0，展开歌词时盖在雾上面保持清晰。
-    private func deck(_ m: DeckMetrics, progress: CGFloat) -> some View {
-        let center = Int(progress.rounded())
-        let lower = max(0, center - 4)
-        let upper = min(tracks.count - 1, center + 4)
-        // 牌堆中心对齐到 centerY：ZStack 自身居中，整体下移这么多即可。
-        let shift = m.centerY - m.height / 2
-
-        return ZStack {
-            if lower <= upper {
-                ForEach(lower...upper, id: \.self) { i in
-                    let d = CGFloat(i) - progress
-
-                    card(tracks[i], at: i, depth: d, side: m.side)
-                        .offset(y: shift + m.travel(d))
-                        // 歌词模式：正中那张往左贴边（允许出屏）并内倾 70°，
-                        // 原位让给雾 + 歌词。weight 只对正中那张生效。
-                        .offset(x: -m.width * 0.8 * lyricsWeight(d))
-                        .scaleEffect(1 - 0.30 * lyricsWeight(d))
-                        .rotation3DEffect(
-                            .degrees(70 * Double(lyricsWeight(d))),
-                            axis: (x: 0, y: 1, z: 0),
-                            anchor: .center,
-                            perspective: 0.6
-                        )
-                        .zIndex(-abs(d))
-                }
-            }
-        }
-        .frame(width: m.width, height: m.height)
-        .mask(deckMask(m))
-        .contentShape(Rectangle())
-        // 拖动手势已经上移到舞台整层（见 stage）：这里只留「长按快速翻牌」，
-        // 否则同一笔滑动会被父子两个 DragGesture 各记一遍。
-        .simultaneousGesture(fastScrollGesture)
-    }
-
-    /// 正中那张的顶层副本：两侧专辑（底）→ 歌词+模糊（中）→ 它（顶）。
-    /// 牌堆里那张在雾底下会被玻璃糊到，这份以 lyricsProgress 淡入，
-    /// 永远清晰地浮在雾上面。变换和牌堆那份逐像素一致，交叉过渡无痕。
-    private func centerCard(_ m: DeckMetrics, progress: CGFloat) -> some View {
-        let center = Int(progress.rounded())
-        let shift = m.centerY - m.height / 2
-
-        return Group {
-            if tracks.indices.contains(center) {
-                let d = CGFloat(center) - progress
-
-                card(tracks[center], at: center, depth: d, side: m.side)
-                    .offset(y: shift + m.travel(d))
-                    .offset(x: -m.width * 0.8 * lyricsWeight(d))
-                    .scaleEffect(1 - 0.30 * lyricsWeight(d))
-                    .rotation3DEffect(
-                        .degrees(70 * Double(lyricsWeight(d))),
-                        axis: (x: 0, y: 1, z: 0),
-                        anchor: .center,
-                        perspective: 0.6
-                    )
-            }
-        }
-        .frame(width: m.width, height: m.height)
-        // 收起时完全透明且不接事件，轻点/拖动全部落在牌堆那份上；
-        // 展开后它盖在雾上，只负责显示（点按播放已在 card 里对歌词展开态屏蔽）。
-        // 拖动由舞台整层的 deckDrag 统一接管，这里不再重复挂。
-        .opacity(Double(lyricsProgress))
-        .allowsHitTesting(lyricsProgress > 0.01)
-        .simultaneousGesture(fastScrollGesture)
-    }
-
     /// 只做底部渐隐。顶部不再遮罩 —— 卡片本来就该滑到状态栏底下，
     /// 那儿有渐变压暗，边缘才是连着的。
     private func deckMask(_ m: DeckMetrics) -> some View {
@@ -433,122 +399,35 @@ struct HomeView: View {
         )
     }
 
-    // MARK: - 单张卡片
+    // MARK: - 正中封面的点击区
 
-    private func card(_ track: Track, at i: Int, depth d: CGFloat, side: CGFloat) -> some View {
-        let isCenter = abs(d) < 0.5
-        // 交棒区间（0.5~0.85 张）两张都走 HDR —— 只在正中那 0.5 张里切的话，
-        // 换手的一瞬间会一张亮一张暗，闪一下。
-        let wantsHDR = abs(d) < 0.85
-        let isCurrent = player.current?.id == track.id
-
-        // 用 Button 而不是 onTapGesture：只有 Button 能把「按下」这个中间状态给出来，
-        // 才做得出下沉回弹。外层有拖动手势，但手指一移动 Button 就让位，不会抢滑动。
-        // 封面上不再画播放按钮 —— 底部播放条已经有一个，两张同时出现太吵。
-        //
-        // 只有正中那张可以按 —— 上下露出的封面一律不可点。
-        // 之前试过「点旁边翻页」，结果想拖牌堆时手一抖就成了误触，得不偿失。
+    /// 正中那张的点击区。3D 牌堆本身不接事件（RealityKit 的命中测试要逐实体算，
+    /// 拖动手势也已经挂在整块舞台上），所以用一块透明按钮罩在正中那张的位置上，
+    /// 尺寸和位置与改造前一致：`side × DeckPose.scale(0)`，圆心在 `centerY`。
+    ///
+    /// 只有正中这张可点 —— 上下露出的封面一律不可点。想翻页只能拖，杜绝误触。
+    private func centerHitTarget(_ m: DeckMetrics, center: Int) -> some View {
+        let size = m.side * DeckPose.scale(0)
         return Button {
             // 歌词展开时封面只当背景板：点它不播放/暂停 —— 面板正展开，
             // 手在屏幕上大多是冲着歌词去的，误触一下切歌很突兀。
             // 要播放先右滑把面板收回来。
-            guard !lyricsOpen else { return }
-            if isCurrent {
+            guard !lyricsOpen, let track = tracks[safe: center] else { return }
+            if player.current?.id == track.id {
                 player.togglePlayPause()
             } else {
                 player.play(track: track, in: tracks, source: source.queueSource)
             }
         } label: {
-            Group {
-                if wantsHDR {
-                    // 正中这张走 EDR，亮部能突破纸白，在 HDR 屏上更透。
-                    HDRArtworkView(url: track.coverURL, cornerRadius: 16)
-                } else {
-                    ArtworkView(url: track.coverURL, cornerRadius: 16)
-                }
-            }
-            .frame(width: side, height: side)
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.18), .white.opacity(0.03)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.7
-                    )
-            }
+            Color.clear
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(CardPressStyle())
-        .scaleEffect(scale(d))
-        .rotation3DEffect(
-            .degrees(Double(tilt(d))),
-            axis: (x: 1, y: 0, z: 0),
-            anchor: .center,
-            // 透视从 0.8 收到 0.56：0.8 的梯形变形太狠，卡片一斜就像贴到脸上，
-            // 是「夸张」的另一半原因。0.56 还留着纵深，但边缘不再被拉爆。
-            perspective: 0.56
-        )
-        .opacity(fade(d))
-        .shadow(color: .black.opacity(shadowAlpha(d)), radius: 18, y: 10)
-        // 只有正中那张接收点击，旁边的封面纯展示 —— 想翻页只能拖，杜绝误触。
-        // 歌词展开时连正中那张也不接（连按下态都不亮），整块让给滑动手势。
-        .allowsHitTesting(isCenter && !lyricsOpen)
-        .accessibilityLabel(isCenter ? "播放 \(track.name)" : track.name)
-    }
-
-    private func scale(_ d: CGFloat) -> CGFloat {
-        // 正中那张 1.08；往后每一张乘 0.75 —— 紧挨着的那张正好是中间的 75%，
-        // 再往外继续按同比例收缩，牌堆往上/往下看起来就是逐级变小的。
-        let n = min(abs(d), 4)
-        let base = 1.08 * pow(0.75, n)
-        // 交棒瞬间（正停在两张之间）两张卡大小一样、都接近正面，叠着像双重曝光。
-        // 让它们一起退 7%，谁都别在那一刻「等于中心那张」。两端导数为 0，不会抖。
-        return base * (1 - 0.07 * transit(d))
-    }
-
-    /// 0 = 正好停在一张上，1 = 正停在两张正中间。
-    private func transit(_ d: CGFloat) -> CGFloat {
-        let f = abs(d - d.rounded()) / 0.5
-        return f * f
-    }
-
-    /// 翻转角：正中 0°，紧邻那张约 37°，第二张 59°，再往外 62° 封顶。
-    ///
-    /// 之前是线性的 `d * 60`，问题不在「上限 80°」而在**斜率**：
-    /// 相邻两张之间只挪 `step = 0.34 × 卡片宽`，却要转 60°，
-    /// 换算下来整摞牌是绕一根半径不到卡片对角线的细轴卷起来的 ——
-    /// 手指刚离开中心，正中那张就「啪」地侧翻，看着当然夸张。
-    ///
-    /// 现在用 smoothstep 把「开始转」推迟到偏离 0.10 张之后，
-    /// 中心那一段几乎保持正面，角度等卡片已经拉开距离了才追上来：
-    /// 中间是摊开的，两头才卷起来。两端导数为 0，所以过渡处没有折角。
-    private func tilt(_ d: CGFloat) -> CGFloat {
-        let n = min(abs(d), 3)
-        let start: CGFloat = 0.10        // 离开中心这么多才开始有角度
-        let full: CGFloat = 1.70         // 到这里到达最大角
-        let maxAngle: CGFloat = 62       // 侧立的上限：再大会缩成一条板
-
-        guard n > start else { return 0 }
-        let t = min((n - start) / (full - start), 1)
-        let eased = t * t * (3 - 2 * t)  // smoothstep
-        let angle = maxAngle * eased
-        return d < 0 ? -angle : angle
-    }
-
-    /// 越往外越淡。前两张保持全实 —— 它们才是「一摞牌」的轮廓，
-    /// 再往后已经开始侧立，全部实心叠起来像一扇百叶窗而不是一叠专辑。
-    private func fade(_ d: CGFloat) -> Double {
-        let n = abs(d)
-        guard n > 1.6 else { return 1 }
-        return max(0, 1 - Double(n - 1.6) * 0.62)
-    }
-
-    /// 阴影随距离轻轻衰减。原来是 `abs(d) < 0.5 ? 0.45 : 0.28`，
-    /// 卡在跨过 0.5 的那一帧会硬跳一下，滑起来像闪了一下。
-    private func shadowAlpha(_ d: CGFloat) -> Double {
-        0.42 - 0.16 * Double(min(abs(d), 1))
+        .buttonStyle(CenterPressStyle(pressed: $centerPressed))
+        .position(x: m.width / 2, y: m.centerY)
+        // 歌词展开时连正中那张也不接，整块让给滑动手势。
+        .allowsHitTesting(!lyricsOpen)
+        .accessibilityLabel(tracks[safe: center].map { "播放 \($0.name)" } ?? "播放")
     }
 
     // MARK: - 信息区
@@ -625,12 +504,6 @@ struct HomeView: View {
     // 环境雾（AmbientFog）已上移到 AppBackground.swift 成为全局共享组件：
     // AppBackground 内置了跟随正在播放曲目的那层雾，主页不再自备一份，
     // 歌词层直接用共享组件，两层雾和页面背景的色调永远一致。
-
-    /// 歌词模式下第 d 张的位移/倾斜权重：正中那张 1，往外一张线性衰减到 0。
-    /// 乘上全局展开进度，拖到一半时牌堆跟着走到一半。
-    private func lyricsWeight(_ d: CGFloat) -> CGFloat {
-        max(0, 1 - abs(d)) * lyricsProgress
-    }
 
     /// 歌词面板：无边界的一团柔和模糊 + 上面滚歌词。
     ///
@@ -1069,54 +942,19 @@ struct HomeView: View {
     #endif
 }
 
-// MARK: - 牌堆几何
-
-/// 把「离正中多远」换算成位移 / 缩放。
-///
-/// 位移用等比衰减累加：相邻两张靠得开，越往后越挤，于是后半摞牌会叠得更紧，
-/// 屏幕上看起来就是一摞由疏到密的卡片，而不是等间距的一列。
-private struct DeckMetrics {
-    let width: CGFloat
-    let height: CGFloat
-    let side: CGFloat
-    let centerY: CGFloat
-    let step: CGFloat
-
-    init(size: CGSize) {
-        width = size.width
-        height = size.height
-        // 牌堆比之前大一圈，左右各留 30pt 左右，接近通屏。
-        side = max(150, min(size.width - 62, size.height * 0.38, 340))
-        centerY = size.height * 0.40
-        // 间距拉开：相邻两张露出的卡边更宽，才看得出「一摞」而不是「一张」。
-        step = max(58, side * 0.34)
-    }
-
-    func travel(_ d: CGFloat) -> CGFloat {
-        let n = abs(d)
-        guard n > 0.0001 else { return 0 }
-        let falloff: CGFloat = 0.84
-        var distance = step * (1 - pow(falloff, n)) / (1 - falloff)
-        // 交棒时两张卡各往外让 26% 的步长，把重叠从 64% 压到 40% 左右 ——
-        // 角度收小之后卡片投影变高，不让这一步就会在同一位置叠死。
-        let f = abs(d - d.rounded()) / 0.5
-        distance += step * 0.26 * f * f
-        return d > 0 ? distance : -distance
-    }
-}
-
 // MARK: - 按压反馈
 
-/// 手指按住封面时整张卡「沉」下去一点：缩 4.5%、往下挪 3pt、压暗 5%。
-/// 松手用一档偏硬的弹簧弹回来（damping 0.62），有回弹但不哆嗦。
-/// 幅度刻意做小 —— 卡片本身已经带 3D 旋转，再大就不像被按住，像被拍扁。
-private struct CardPressStyle: ButtonStyle {
+/// 把按钮的按下状态报告给外面，由 3D 牌堆去缩放正中那只盒子。
+///
+/// 改造前按下态是 SwiftUI 的 scaleEffect 直接作用在卡片上；现在卡片在 RealityKit 里，
+/// 所以这里只负责把 `isPressed` 透传出去，下沉和回弹由 `AlbumDeck3D` 统一做，
+/// 避免出现「两套动画各走各的」。
+private struct CenterPressStyle: ButtonStyle {
+    @Binding var pressed: Bool
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.955 : 1)
-            .offset(y: configuration.isPressed ? 3 : 0)
-            .brightness(configuration.isPressed ? -0.05 : 0)
-            .animation(.spring(response: 0.26, dampingFraction: 0.62), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { _, on in pressed = on }
     }
 }
 

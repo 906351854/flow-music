@@ -687,6 +687,10 @@ final class PlayerService: ObservableObject {
             guard generation == loadGeneration, current?.id == track.id else { return }
 
             let item = AVPlayerItem(url: url)
+            // 实时音频分析挂在播放项上：给首页流光提供能量 / 低频 / 节拍。
+            // tap 只读不改，音频原样输出。必须在成为 currentItem 之前挂好，
+            // 否则播放中途换 audioMix 会「咔」一声。
+            await AudioReactor.shared.attach(to: item)
             player.replaceCurrentItem(with: item)
 
             duration = Double(track.durationMS) / 1000
