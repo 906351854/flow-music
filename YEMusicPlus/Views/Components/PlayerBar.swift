@@ -108,9 +108,10 @@ struct PlayerBar: View {
         // 控制区整体再往左挪一点，别贴着胶囊右缘。
         .padding(.leading, embedded ? 16 : 10)
         .padding(.trailing, embedded ? 16 : 18)
-        // 参考 iOS 设置页搜索框：条高 44pt（封面 36 + 上下各 4）。
-        // 圆角 22 配 44 高正好是完美胶囊，和搜索框同一形态。
-        .padding(.vertical, embedded ? 0 : 4)
+        // 和右侧红心圆钮（50×50pt）等高：条高 50pt（封面 36 + 上下各 7）。
+        // zed 用对比图标注「把播放条高度对齐右边的按钮」——指的是红心钮，
+        // 不是 D-032 里的 iOS 搜索框（那条只定位置 offset=3，不定高度）。
+        .padding(.vertical, embedded ? 0 : 7)
         .modifier(PlayerBarGlass(embedded: embedded))
         .contentShape(.rect)
         .onTapGesture(perform: onTap)
@@ -146,7 +147,7 @@ private struct PlayerBarGlass: ViewModifier {
         } else {
             content
                 .glassEffect(.regular.interactive(),
-                             in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                             in: RoundedRectangle(cornerRadius: 25, style: .continuous))
         }
     }
 }
