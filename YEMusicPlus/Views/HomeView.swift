@@ -99,13 +99,21 @@ struct HomeView: View {
                 .toolbar {
                     if searchActive {
                         // 搜索时整条导航栏让给输入框，其他项全部收起。
-                        ToolbarItem(placement: .principal) {
-                            searchField
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
+                        ToolbarItem(placement: .topBarLeading) {
                             Button("取消") { closeSearch() }
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(Theme.accent)
+                        }
+                        // 放在 trailing：搜索框从搜索钮的位置向左展开，
+                        // 而不是在中间凭空长出来。
+                        ToolbarItem(placement: .topBarTrailing) {
+                            searchField
+                                .transition(.asymmetric(
+                                    insertion: .scale(scale: 0.06, anchor: .trailing)
+                                        .combined(with: .opacity),
+                                    removal: .scale(scale: 0.06, anchor: .trailing)
+                                        .combined(with: .opacity)
+                                ))
                         }
                     } else {
                         ToolbarItem(placement: .principal) {
@@ -128,6 +136,8 @@ struct HomeView: View {
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             searchButton
+                                .transition(.scale(scale: 0.06, anchor: .trailing)
+                                    .combined(with: .opacity))
                         }
                     }
                 }
@@ -206,7 +216,10 @@ struct HomeView: View {
     /// 系统搜索框。手拼的那版在字号、清除钮、光标上总差一点，直接包 `UISearchTextField`。
     private var searchField: some View {
         SystemSearchField(text: $searchQuery, autoFocus: searchActive)
-            .frame(width: 248, height: 36)
+            // 不写死宽度：放在 trailing 位时由系统给宽度，撑满可用空间，
+            // 否则右边会空出一截、整个框看起来是偏左的。
+            .frame(maxWidth: .infinity)
+            .frame(height: 33)
     }
 
     /// 搜索模式下从导航栏下方落下来的结果面板。
@@ -389,16 +402,25 @@ struct HomeView: View {
             }
             .ignoresSafeArea()
 
-            // 顶栏 / 底栏的渐进模糊：牌堆是通屏铺满的，卡片会滑到导航栏和播放条底下，
-            // 那里必须有一层由强到弱连续衰减的模糊，否则文字会和封面抢在一起。
-            // 不用 `.scrollEdgeEffectStyle(.soft)` —— 那个只对层级里的 scroll view 生效，
-            // 而舞台是手势驱动的 3D 视图，不是 ScrollView。
+            // 顶部不做模糊（zed：观感太差，直接去掉）。
+            // 但完全没有底的话，卡片上的歌名会直接压到「每日推荐」上 ——
+            // 这里只加一层很轻的压暗，不是模糊，牌堆的纹理仍然透得出来。
             VStack(spacing: 0) {
-                // App Store 那套：只盖住状态栏 + 导航栏（约 106pt），
-                // 整块均匀，不再往下拖一条长渐隐。
-                SoftEdgeBlur(direction: .blurredTopClearBottom)
-                    .frame(height: 106)
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.88), location: 0),
+                        .init(color: .black.opacity(0.84), location: 0.70),
+                        .init(color: .black.opacity(0.40), location: 0.90),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 118)
+
                 Spacer(minLength: 0)
+
+                // 底部保留一层模糊：播放条上方需要过渡，否则卡片会贴着播放条切过去。
                 SoftEdgeBlur(direction: .blurredBottomClearTop)
                     .frame(height: 176)
             }

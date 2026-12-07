@@ -26,7 +26,8 @@ struct SystemSearchField: UIViewRepresentable {
         field.tintColor = UIColor(Theme.accent)
         // 深色底上按系统搜索框的观感给一层白 11% 的底，圆角和高度跟导航栏对齐。
         field.backgroundColor = UIColor.white.withAlphaComponent(0.11)
-        field.layer.cornerRadius = 10
+        // 和两侧 33pt 的圆钮同高，圆角取高度一半就是胶囊。
+        field.layer.cornerRadius = 16.5
         field.layer.cornerCurve = .continuous
         field.clipsToBounds = true
         return field
