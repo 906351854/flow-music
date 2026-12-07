@@ -374,3 +374,19 @@ D-023 里那版搜索框是 combo box 的观感（黑底 + 描边 + 右侧下拉
    `SourceMenuButton` 保持 `Equatable`（比较 sources + current），播放时不重建、不闪。
 后果：D-027 里为补偿双层外环而设的 47pt 已回退到 33pt；
 D-027 的自绘下拉层已删除。以后若系统工具栏玻璃行为变化，需重新截图核对层数。
+
+## D-029 头像填满玻璃；搜索取消钉最右；播放条缩短下移
+日期：2026-12-07
+背景：zed 四条 ——「头像框的大小尽可能填满液态玻璃按钮」
+「搜索功能展开后取消按钮的位置放在最右边」「下方的正在播放的 bar 缩短一些」
+「下移对齐手机的屏幕圆角」。
+决定：
+1. 头像图片 29 → 32pt（玻璃按钮 33pt），占位人形图标 13 → 19pt。
+2. 搜索态的两个控件用**两个独立的 `ToolbarItem(.topBarTrailing)`**：
+   搜索框在前、「取消」在后（最右）。iOS 26 工具栏会把它们融进同一块玻璃。
+   踩坑：塞进同一个 trailing `HStack` + 固定宽度 `UISearchTextField` 会让整条 toolbar
+   布局失败、控件全部消失；放 `.principal` 则 UIViewRepresentable 不渲染。
+3. 播放条 dock 左右 padding 16 → 28pt（缩短），底部 padding 4 → 0。
+   `safeAreaInset(spacing: -16)` 被 SwiftUI 钳回 0，改在 dock 上 `.offset(y: 20)`
+   才真正下移；视觉上贴近屏幕底圆角，安全区占位不变。
+后果：播放条下移 20pt 后会盖住一点牌堆（卡片本身通屏，计数文字在其上方，不受影响）。

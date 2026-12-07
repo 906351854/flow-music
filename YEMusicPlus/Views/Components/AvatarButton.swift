@@ -24,12 +24,12 @@ struct AvatarButton: View {
         Button(action: action) {
             ZStack {
                 if let url = account.avatarURL, !forceAnonymous {
-                    ArtworkView(url: url, cornerRadius: 15)
-                        .frame(width: 29, height: 29)
+                    ArtworkView(url: url, cornerRadius: 16)
+                        .frame(width: 32, height: 32)
                         .clipShape(Circle())
                 } else {
                     Image(systemName: "person.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))
                 }
             }

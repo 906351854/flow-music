@@ -98,14 +98,9 @@ struct HomeView: View {
                 // 所以背景继续交给页面里的渐变压暗。
                 .toolbar {
                     if searchActive {
-                        // 搜索时整条导航栏让给输入框，其他项全部收起。
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("取消") { closeSearch() }
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(Theme.accent)
-                        }
-                        // 放在 trailing：搜索框从搜索钮的位置向左展开，
-                        // 而不是在中间凭空长出来。
+                        // 两个独立的 trailing item：搜索框在左、「取消」钉在最右。
+                        // 不能塞进同一个 HStack（固定宽度的 UISearchTextField
+                        // 会让整条 toolbar 布局失败）；也不能放 principal（不渲染）。
                         ToolbarItem(placement: .topBarTrailing) {
                             searchField
                                 .transition(.asymmetric(
@@ -114,6 +109,11 @@ struct HomeView: View {
                                     removal: .scale(scale: 0.06, anchor: .trailing)
                                         .combined(with: .opacity)
                                 ))
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("取消") { closeSearch() }
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Theme.accent)
                         }
                     } else {
                         ToolbarItem(placement: .principal) {

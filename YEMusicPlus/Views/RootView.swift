@@ -25,7 +25,10 @@ struct RootView: View {
             // 它会真的占掉一段安全区，主页的信息区（歌名/计数）自动抬到它上方，
             // 不会像浮层那样盖住内容；封面流本身 ignoresSafeArea，仍然通屏。
             .safeAreaInset(edge: .bottom, spacing: 0) {
+                // safeAreaInset 会把负 spacing 钳回 0，所以下移用 offset：
+                // 视觉上贴近屏幕底部圆角，安全区占位仍保持不变。
                 dock
+                    .offset(y: 20)
             }
             .animation(.smooth(duration: 0.28), value: player.current?.id)
             // 正在播放页和「选择歌单」同款弹出样式：sheet + 拖拽指示条。
@@ -115,8 +118,9 @@ struct RootView: View {
             }
             likeButton
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
+        // 缩短一截并贴近屏幕底部圆角：左右各多收 12pt，底部不再留额外空隙。
+        .padding(.horizontal, 28)
+        .padding(.bottom, 0)
     }
 
     /// 红心收藏。占的是原来搜索按钮的位置；搜索已上移到标题栏左上角。
