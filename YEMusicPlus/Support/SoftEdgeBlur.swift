@@ -45,11 +45,11 @@ struct SoftEdgeBlur: View {
     private var stops: [Gradient.Stop] {
         switch direction {
         case .blurredTopClearBottom:
-            // 和 App Store 的导航栏一样：整块均匀，只在最后 6% 收一下边，
-            // 避免硬切出一道生硬的直线。高度由调用处给（导航栏 + 状态栏）。
+            // 系统 `.soft` 那个形状：顶部满强度，往屏幕内侧逐渐淡到零。
+            // 不是硬边 —— 硬边在通屏的牌堆上会切出一道很生的线。
             return [
                 .init(color: .black, location: 0),
-                .init(color: .black, location: 0.94),
+                .init(color: .black, location: 0.55),
                 .init(color: .clear, location: 1),
             ]
         case .blurredBottomClearTop:

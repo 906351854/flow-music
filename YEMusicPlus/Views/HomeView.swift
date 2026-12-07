@@ -213,31 +213,34 @@ struct HomeView: View {
         } label: {
             HStack(spacing: 4) {
                 Text(source.name)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .bold))
-                    .opacity(0.62)
+                    .opacity(0.72)
                     .offset(y: 0.5)
             }
             .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.9), radius: 12, y: 2)
-            .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            // 和右上角的搜索钮同一种材质：液态玻璃胶囊。
+            .glassEffect(.regular.interactive(), in: Capsule())
+            .contentShape(Capsule())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .accessibilityLabel("选择歌单，当前是\(source.name)")
     }
 
-    /// combo box 样式的搜索框：左边放大镜，右边下拉箭头（有内容时换成清除）。
+    /// 系统搜索框的样子：灰底、圆角、左边放大镜、占位「搜索」、有内容时出清除钮。
+    /// 不是 combo box —— 没有描边，也没有右边那个下拉箭头。
     private var searchField: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.42))
 
-            TextField("歌曲、歌手", text: $searchQuery)
+            TextField("搜索", text: $searchQuery)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .foregroundStyle(.white)
@@ -246,32 +249,24 @@ struct HomeView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
 
-            if searchQuery.isEmpty {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.42))
-            } else {
+            if !searchQuery.isEmpty {
                 Button {
                     searchQuery = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.white.opacity(0.45))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.38))
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.black.opacity(0.34))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.8)
-                }
-        }
-        .frame(width: 250)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
+        .background(
+            Color.white.opacity(0.11),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .frame(width: 248)
     }
 
     /// 搜索模式下从导航栏下方落下来的结果面板。
