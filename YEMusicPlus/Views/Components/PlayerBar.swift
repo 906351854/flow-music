@@ -108,7 +108,9 @@ struct PlayerBar: View {
         // 控制区整体再往左挪一点，别贴着胶囊右缘。
         .padding(.leading, embedded ? 16 : 10)
         .padding(.trailing, embedded ? 16 : 18)
-        .padding(.vertical, embedded ? 0 : 7)
+        // 参考 iOS 设置页搜索框：条高 44pt（封面 36 + 上下各 4）。
+        // 圆角 22 配 44 高正好是完美胶囊，和搜索框同一形态。
+        .padding(.vertical, embedded ? 0 : 4)
         .modifier(PlayerBarGlass(embedded: embedded))
         .contentShape(.rect)
         .onTapGesture(perform: onTap)
