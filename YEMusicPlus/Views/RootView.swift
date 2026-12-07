@@ -28,7 +28,7 @@ struct RootView: View {
                 // safeAreaInset 会把负 spacing 钳回 0，所以下移用 offset：
                 // 视觉上贴近屏幕底部圆角，安全区占位仍保持不变。
                 dock
-                    .offset(y: 20)
+                    .offset(y: 24)
             }
             .animation(.smooth(duration: 0.28), value: player.current?.id)
             // 正在播放页和「选择歌单」同款弹出样式：sheet + 拖拽指示条。

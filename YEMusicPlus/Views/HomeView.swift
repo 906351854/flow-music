@@ -82,7 +82,11 @@ struct HomeView: View {
                     // 免得每屏都在跑全屏着色器。
                     FlowAurora()
 
+                    // 搜索时隐藏牌堆：面板用透明玻璃，若牌堆还在，
+                    // 封面和歌名会透过面板与搜索结果叠成穿帮。
+                    // 用 opacity 而非条件移除，避免关闭搜索后 3D 牌堆重建。
                     content
+                        .opacity(searchActive ? 0 : 1)
                 }
                 // 搜索模式下结果从导航栏下方落下来，盖住牌堆。
                 .overlay(alignment: .top) {
@@ -256,7 +260,15 @@ struct HomeView: View {
                 .frame(maxHeight: 360)
             }
         }
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        // 内容缩进，让时长数字收进面板圆角内，不贴边、不溢到面板外。
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        // 透明玻璃：牌堆已在搜索时隐藏，透出来的是干净的流光背景，
+        // 不会再有歌名和封面叠到结果文字上。
+        .background(
+            .ultraThinMaterial,
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(.white.opacity(0.10), lineWidth: 0.8)
