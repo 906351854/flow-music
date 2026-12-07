@@ -28,6 +28,8 @@ struct HomeView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading = true
     @State private var failed: String?
+    /// 歌单下拉是否展开。
+    @State private var showSourceMenu = false
     /// 搜索模式：导航栏整条让给输入框，头像和歌单入口都收起来。
     @State private var searchActive = false
     @State private var searchQuery = ""
@@ -117,13 +119,11 @@ struct HomeView: View {
                         }
                     } else {
                         ToolbarItem(placement: .principal) {
-                            SourceMenuButton(
-                                sources: sourceStore.allSources,
-                                current: source,
-                                onPick: { pick($0) }
-                            )
+                            SourceMenuButton(current: source, isOpen: showSourceMenu) {
+                                toggleSourceMenu()
+                            }
                             // 播放时 body 会跟着进度频繁重算，不拦一下的话
-                            // 系统菜单里的文字会跟着一起闪。
+                            // 按钮文字会跟着一起抖。
                             .equatable()
                         }
                         // 头像回左上角，搜索挪到右上角 —— 一头一尾两个 33pt 玻璃圆钮。
@@ -142,6 +142,13 @@ struct HomeView: View {
                     }
                 }
                 .toolbarBackground(.hidden, for: .navigationBar)
+            }
+
+            // 歌单下拉。画在根 ZStack 里而不是 `.overlay` 或 `Menu` 里：
+            // ① `Menu` 会被系统套一层按钮外观，胶囊比两侧圆钮高出一截（实测 53pt vs 45pt）；
+            // ② `.overlay` 拿不到整块屏幕的尺寸。
+            if showSourceMenu {
+                sourceMenuLayer
             }
         }
         .task {
@@ -181,8 +188,9 @@ struct HomeView: View {
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 33, height: 33)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .contentShape(Circle())
+                // 和头像、歌单胶囊统一用 Capsule：Circle 会多一圈玻璃光环。
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("搜索")
@@ -279,6 +287,65 @@ struct HomeView: View {
         searchQuery = ""
         searchResults = []
         isSearchingInline = false
+    }
+
+    // MARK: - 歌单下拉
+
+    /// 从导航栏下方落下来的歌单列表。点空白处收起。
+    private var sourceMenuLayer: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                Color.black.opacity(0.22)
+                    .ignoresSafeArea()
+                    .onTapGesture { toggleSourceMenu() }
+
+                VStack(spacing: 0) {
+                    ForEach(sourceStore.allSources) { item in
+                        Button {
+                            toggleSourceMenu()
+                            pick(item)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(item.name)
+                                    .font(.system(size: 15,
+                                                  weight: item == source ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Spacer(minLength: 12)
+                                if item == source {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 12, weight: .bold))
+                                }
+                            }
+                            .foregroundStyle(item == source ? Theme.accent : Color.white.opacity(0.86))
+                            .padding(.horizontal, 16)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if item.id != sourceStore.allSources.last?.id {
+                            Rectangle()
+                                .fill(.white.opacity(0.07))
+                                .frame(height: 0.6)
+                                .padding(.leading, 16)
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .padding(.horizontal, 14)
+                .padding(.top, geo.safeAreaInsets.top + 50)
+                .transition(.scale(scale: 0.92, anchor: .top).combined(with: .opacity))
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func toggleSourceMenu() {
+        DeckHaptics.tick(intensity: 0.7)
+        withAnimation(.snappy(duration: 0.3)) { showSourceMenu.toggle() }
     }
 
     // MARK: - 状态分支
@@ -401,31 +468,6 @@ struct HomeView: View {
                 .simultaneousGesture(fastScrollGesture)
             }
             .ignoresSafeArea()
-
-            // 顶部不做模糊（zed：观感太差，直接去掉）。
-            // 但完全没有底的话，卡片上的歌名会直接压到「每日推荐」上 ——
-            // 这里只加一层很轻的压暗，不是模糊，牌堆的纹理仍然透得出来。
-            VStack(spacing: 0) {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.88), location: 0),
-                        .init(color: .black.opacity(0.84), location: 0.70),
-                        .init(color: .black.opacity(0.40), location: 0.90),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 118)
-
-                Spacer(minLength: 0)
-
-                // 底部保留一层模糊：播放条上方需要过渡，否则卡片会贴着播放条切过去。
-                SoftEdgeBlur(direction: .blurredBottomClearTop)
-                    .frame(height: 176)
-            }
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
 
             infoLayer
         }
@@ -927,32 +969,22 @@ struct HomeView: View {
 
 /// pull-down 歌单按钮。
 ///
-/// 做成独立的 `Equatable` 视图：播放时 HomeView 的 body 会跟着播放进度频繁重算，
-/// 如果每次都重建这个 `Menu`，系统弹窗里的文字会跟着一起闪。
-/// 参数（歌单清单、当前项）没变就跳过 body，菜单内容不重建。
+/// 尺寸和两侧圆钮完全一致（33pt 玻璃胶囊）。
+///
+/// 为什么不用 `Menu`：系统会给 label 外面再套一层按钮外观，实测这个胶囊
+/// 比头像 / 搜索高出一大截（53pt vs 45pt），换 `.borderlessButton` 也压不干净。
+/// 改成普通 `Button` + 自己画下拉层，尺寸和动画才完全可控。
 private struct SourceMenuButton: View, Equatable {
-    let sources: [HomeSource]
     let current: HomeSource
-    let onPick: (HomeSource) -> Void
+    let isOpen: Bool
+    let onTap: () -> Void
 
     static func == (lhs: SourceMenuButton, rhs: SourceMenuButton) -> Bool {
-        lhs.sources == rhs.sources && lhs.current == rhs.current
+        lhs.current == rhs.current && lhs.isOpen == rhs.isOpen
     }
 
     var body: some View {
-        Menu {
-            ForEach(sources) { item in
-                Button {
-                    onPick(item)
-                } label: {
-                    if item == current {
-                        Label(item.name, systemImage: "checkmark")
-                    } else {
-                        Text(item.name)
-                    }
-                }
-            }
-        } label: {
+        Button(action: onTap) {
             HStack(spacing: 4) {
                 Text(current.name)
                     .font(.system(size: 15, weight: .semibold))
@@ -960,16 +992,18 @@ private struct SourceMenuButton: View, Equatable {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .bold))
                     .opacity(0.72)
-                    .offset(y: 0.5)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 13)
-            // 和两侧 33pt 的玻璃圆钮齐平。
-            .frame(height: 33)
+            // 两侧 33×33 的圆钮在 iOS 26 玻璃下会多渲染一圈外环，
+            // 视觉直径 49pt；胶囊只有单层玻璃，33pt 会明显矮一截。
+            // 这里按视觉尺寸对齐到 47pt（两侧外环实测 150px，
+            // 49pt 时胶囊 156px，47pt 刚好 150px），不是按代码里的 33pt。
+            .frame(height: 47)
             .glassEffect(.regular.interactive(), in: Capsule())
             .contentShape(Capsule())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
         .accessibilityLabel("选择歌单，当前是\(current.name)")
     }
