@@ -355,3 +355,22 @@ D-023 里那版搜索框是 combo box 的观感（黑底 + 描边 + 右侧下拉
    **47pt 胶囊 150px**。最终中间取 47pt，三者高度和垂直中心一致。
 后果：代码里三个数字不再相同（33/47/33），但像素高度一致。以后若改玻璃材质或
 系统版本，需重新截图量一次，不能只看 `frame(height:)` 的数值。
+
+## D-028 双层玻璃改单层；歌单回系统 Menu（原生 Context Menu）
+日期：2026-12-07
+背景：zed ——「想办法把这个双层液态玻璃按钮改成单层的」
+「点击每日推荐展开的菜单要改成 Context menus」。
+决定：
+1. 双层玻璃的根因不是形状参数，而是**工具栏 Button 自带一层玻璃**：
+   实测四种组合 —— 手写 `.glassEffect(in: Circle/Capsule)`、`.buttonStyle(.glass)`
+   配 33×33 或 44×33，两侧圆钮始终有同心外环；改 `.buttonStyle(.plain)` 后立刻变单层。
+   最终两侧头像 / 搜索都用 `.plain`（保留系统自带那层），中间 `Menu` 的 label 33pt，
+   三者像素高度同为 150px，不需要 D-027 的 47pt 补偿。
+2. 菜单回系统 `Menu` + `.menuStyle(.button)`。iOS 26 的系统 `Menu` 弹出的就是
+   原生 Context Menu（模糊背景、系统形变动画、点空白收起）。
+   SwiftUI 当前 SDK 只有长按式 `.contextMenu(menuItems:)`；
+   `.contextMenuTrigger(isActive:)` 并不存在于 Xcode 27 的 swiftinterface（网上资料有误），
+   UIKit `UIContextMenuInteraction` 也没有公开的编程式 present API，故点击触发只能走 `Menu`。
+   `SourceMenuButton` 保持 `Equatable`（比较 sources + current），播放时不重建、不闪。
+后果：D-027 里为补偿双层外环而设的 47pt 已回退到 33pt；
+D-027 的自绘下拉层已删除。以后若系统工具栏玻璃行为变化，需重新截图核对层数。

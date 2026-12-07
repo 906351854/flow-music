@@ -34,12 +34,10 @@ struct AvatarButton: View {
                 }
             }
             .frame(width: 33, height: 33)
-            // 用 Capsule 而不是 Circle：33×33 下两者都是圆的，
-            // 但 Circle 的玻璃会多渲染一圈同心光环，视觉直径变成 49pt，
-            // 和中间 33pt 的胶囊对不齐。Capsule 与中间那颗外扩一致。
-            .glassEffect(.regular.interactive(), in: Capsule())
             .contentShape(Capsule())
         }
+        // 工具栏的 Button 自带一层玻璃；再套 .glass 样式或手写 .glassEffect
+        // 都会叠成双层同心环。用 .plain 保留系统自带那一层。
         .buttonStyle(.plain)
         .accessibilityLabel("资料库与设置")
     }
