@@ -28,8 +28,12 @@ struct HomeView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading = true
     @State private var failed: String?
-    /// 顶部下拉展开的完整歌单网格。
-    @State private var showSourceMenu = false
+    /// 搜索模式：导航栏整条让给输入框，头像和歌单入口都收起来。
+    @State private var searchActive = false
+    @State private var searchQuery = ""
+    @State private var searchResults: [Track] = []
+    @State private var isSearchingInline = false
+    @FocusState private var searchFocused: Bool
     /// 歌单清单（分段条和菜单共用同一份）。
     @StateObject private var sourceStore = HomeSourceStore()
     /// 每次换来源 +1。先发后到的旧请求据此丢弃，
@@ -80,42 +84,67 @@ struct HomeView: View {
 
                     content
                 }
+                // 搜索模式下结果从导航栏下方落下来，盖住牌堆。
+                .overlay(alignment: .top) {
+                    // 没输入、也没在搜时不占位 —— 否则导航栏下面会挂一个空面板。
+                    if searchActive && (!searchResults.isEmpty || isSearchingInline) {
+                        searchResultsPanel
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
                 .navigationBarTitleDisplayMode(.inline)
                 // 标题就是歌单切换入口：带一个向下的箭头，点开是歌单列表。
                 // 铺导航栏底色会在下沿切出一条明暗分界，和模糊封面接不上，
                 // 所以背景继续交给页面里的渐变压暗。
                 .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        SourceSegmentedBar(
-                            sources: sourceStore.allSources,
-                            current: source,
-                            onSelect: { pick($0) },
-                            onPullDown: { openSourceMenu() }
-                        )
-                    }
-                    // 头像回左上角，搜索挪到右上角 —— 一头一尾两个 33pt 玻璃圆钮。
-                    // 状态角标（转圈 / 换一批）跟在头像右边。
-                    ToolbarItem(placement: .topBarLeading) {
-                        HStack(spacing: 10) {
-                            AvatarButton(action: onAvatarTap)
-                            leadingStatus
+                    if searchActive {
+                        // 搜索时整条导航栏让给输入框，其他项全部收起。
+                        ToolbarItem(placement: .principal) {
+                            searchField
                         }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        searchButton
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("取消") { closeSearch() }
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                        }
+                    } else {
+                        ToolbarItem(placement: .principal) {
+                            sourcePullDown
+                        }
+                        // 头像回左上角，搜索挪到右上角 —— 一头一尾两个 33pt 玻璃圆钮。
+                        // 状态角标（转圈 / 换一批）跟在头像右边。
+                        ToolbarItem(placement: .topBarLeading) {
+                            HStack(spacing: 10) {
+                                AvatarButton(action: onAvatarTap)
+                                leadingStatus
+                            }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            searchButton
+                        }
                     }
                 }
                 .toolbarBackground(.hidden, for: .navigationBar)
-            }
-
-            // 菜单盖在导航栏之上：从顶部下拉、点空白收起。
-            if showSourceMenu {
-                sourceMenuLayer
             }
         }
         .task {
             if tracks.isEmpty { await bootstrap() }
             await sourceStore.loadIfNeeded()
+        }
+        // 输入停顿 380ms 再打接口，和搜索页同一套节奏。
+        .task(id: searchQuery) {
+            guard searchActive else { return }
+            let keyword = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !keyword.isEmpty else {
+                searchResults = []
+                isSearchingInline = false
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled else { return }
+            isSearchingInline = true
+            defer { isSearchingInline = false }
+            searchResults = (try? await MusicAPI.search(keyword, limit: 24)) ?? []
         }
         .onChange(of: player.queueSource) { _, newValue in
             syncWithPlayer(newValue)
@@ -130,7 +159,7 @@ struct HomeView: View {
     /// 右上角搜索。尺寸与左上角头像按钮一致（33pt 玻璃圆），
     /// 两者同一行 —— 「头像 / 搜索」一头一尾，中间留给歌单标题。
     private var searchButton: some View {
-        Button(action: onSearchTap) {
+        Button(action: openSearch) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.white)
@@ -165,41 +194,143 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - 歌单菜单
+    // MARK: - 顶部控件
 
-    /// 下拉展开的玻璃网格。盖在导航栏之上，点空白处收起。
-    private var sourceMenuLayer: some View {
-        ZStack(alignment: .top) {
-            Color.black.opacity(0.38)
-                .ignoresSafeArea()
-                .onTapGesture { closeSourceMenu() }
+    /// 歌单入口：pull-down button。按钮上是当前歌单，点开是完整列表。
+    private var sourcePullDown: some View {
+        Menu {
+            ForEach(sourceStore.allSources) { item in
+                Button {
+                    pick(item)
+                } label: {
+                    if item == source {
+                        Label(item.name, systemImage: "checkmark")
+                    } else {
+                        Text(item.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(source.name)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .opacity(0.62)
+                    .offset(y: 0.5)
+            }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.9), radius: 12, y: 2)
+            .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("选择歌单，当前是\(source.name)")
+    }
 
-            SourceGlassMenu(
-                sources: sourceStore.allSources,
-                current: source,
-                isLoading: sourceStore.isLoading,
-                onSelect: { picked in
-                    closeSourceMenu()
-                    pick(picked)
-                },
-                onClose: { closeSourceMenu() }
-            )
-            // 面板宽度跟内容区走。真机上内容区就是整块屏幕（iPhone Air 没有
-            // 横向安全区），左右各留 8pt；Duo 模拟器的 TabView 页面只有 358pt，
-            // 那是模拟器的显示方式，不影响真机。
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
-            .transition(.move(edge: .top).combined(with: .opacity))
+    /// combo box 样式的搜索框：左边放大镜，右边下拉箭头（有内容时换成清除）。
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+
+            TextField("歌曲、歌手", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .foregroundStyle(.white)
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+
+            if searchQuery.isEmpty {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.42))
+            } else {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.black.opacity(0.34))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.8)
+                }
+        }
+        .frame(width: 250)
+    }
+
+    /// 搜索模式下从导航栏下方落下来的结果面板。
+    private var searchResultsPanel: some View {
+        VStack(spacing: 0) {
+            if isSearchingInline && searchResults.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).tint(.white)
+                    Text("搜索中…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.70))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(searchResults.enumerated()), id: \.element.id) { offset, track in
+                            TrackRow(
+                                track: track,
+                                index: offset + 1,
+                                isCurrent: player.current?.id == track.id
+                            ) {
+                                player.play(track: track, in: searchResults, source: .search)
+                                closeSearch()
+                            }
+                            if offset < searchResults.count - 1 {
+                                Divider().overlay(Theme.hairline).padding(.leading, 36)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(maxHeight: 360)
+            }
+        }
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.10), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+    }
+
+    private func openSearch() {
+        withAnimation(.snappy(duration: 0.28)) { searchActive = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            searchFocused = true
         }
     }
 
-    private func openSourceMenu() {
-        DeckHaptics.tick(intensity: 0.7)
-        withAnimation(.snappy(duration: 0.34)) { showSourceMenu = true }
-    }
-
-    private func closeSourceMenu() {
-        withAnimation(.snappy(duration: 0.28)) { showSourceMenu = false }
+    private func closeSearch() {
+        searchFocused = false
+        withAnimation(.snappy(duration: 0.24)) { searchActive = false }
+        searchQuery = ""
+        searchResults = []
+        isSearchingInline = false
     }
 
     // MARK: - 状态分支
@@ -267,15 +398,10 @@ struct HomeView: View {
                 .foregroundStyle(Theme.accent)
             Text("这个歌单里还没有曲目")
                 .font(.system(size: 14, weight: .medium))
-            Button {
-                openSourceMenu()
-            } label: {
-                Text("换一个歌单")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 2)
+            Text("点顶部的歌单名换一个")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.top, 2)
         }
         .foregroundStyle(.white)
     }
@@ -333,8 +459,10 @@ struct HomeView: View {
             // 不用 `.scrollEdgeEffectStyle(.soft)` —— 那个只对层级里的 scroll view 生效，
             // 而舞台是手势驱动的 3D 视图，不是 ScrollView。
             VStack(spacing: 0) {
+                // App Store 那套：只盖住状态栏 + 导航栏（约 106pt），
+                // 整块均匀，不再往下拖一条长渐隐。
                 SoftEdgeBlur(direction: .blurredTopClearBottom)
-                    .frame(height: 132)
+                    .frame(height: 106)
                 Spacer(minLength: 0)
                 SoftEdgeBlur(direction: .blurredBottomClearTop)
                     .frame(height: 176)
@@ -716,7 +844,10 @@ struct HomeView: View {
         if env["HOME_SOURCE"] == "roam" {
             await load(.roam)
             applyDebugHooks()
-            if env["HOME_MENU"] == "1" { openSourceMenu() }
+            if env["HOME_SEARCH"] == "1" {
+                openSearch()
+                searchQuery = "周杰伦"
+            }
             return
         }
         #endif
@@ -732,7 +863,10 @@ struct HomeView: View {
 
         #if DEBUG
         applyDebugHooks()
-        if ProcessInfo.processInfo.environment["HOME_MENU"] == "1" { openSourceMenu() }
+        if ProcessInfo.processInfo.environment["HOME_SEARCH"] == "1" {
+                openSearch()
+                searchQuery = "周杰伦"
+            }
         #endif
     }
 

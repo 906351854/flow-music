@@ -267,3 +267,23 @@ RealityKit 拿到 12.05 / 12.15 / 12.26 … 这样的中间位置。
   真机 iPhone Air 没有横向安全区，`maxWidth: .infinity` 就是全屏减 16。
   期间试过 `containerRelativeFrame`、`UIScreen.bounds`、`window.bounds`、`nativeBounds` 反算，
   在 Duo 上都拿不到 466 —— **不要在模拟器的安全区上浪费时间**。
+
+## D-023 顶部改 pull-down 歌单 + 内联搜索；模糊对齐 App Store（取代 D-022 的形态）
+日期：2026-12-07
+背景：zed 三条 ——「搜索按钮改为 COMBO BOXES 的样式，按下的时候隐藏其他 TOOLBARS」
+「顶部歌单切换改为 PULL-DOWN BUTTONS 的样式」「顶部高斯模糊改为和 App Store 一样的尺寸和模糊强度」。
+D-022 的分段条 + 玻璃网格在真机上被判定不合适，整块替换。
+决定：
+1. 歌单入口换 `Menu` + `.menuStyle(.button)`：label 是「当前歌单名 + chevron.down」，
+   菜单里按 每日推荐 → 漫游 → 我喜欢的音乐 → 自建歌单 排，当前项用 `Label(_, systemImage: "checkmark")`。
+   删除 `SourceSegmentedBar` / `SourceGlassMenu`（D-022 的两个组件），`HomeSourceStore` 保留。
+2. 搜索改成导航栏内联：`searchActive` 时 toolbar 只留 combo box 输入框 + 取消，
+   头像 / 歌单 / 搜索圆钮全部收起。输入停顿 380ms 打 `MusicAPI.search`，
+   结果从导航栏下方落下来（毛玻璃圆角面板 + TrackRow，最多 24 首）。
+   空输入不显示面板。
+3. 顶部模糊：高度 176 → **106**（状态栏 + 导航栏），材质
+   `.systemUltraThinMaterialDark` → **`.systemThinMaterialDark`**，
+   mask 从「满强度到 52% 再长渐隐」改成「整块均匀，最后 6% 收边」——
+   App Store 的导航栏就是这个观感：一块均匀的磨砂，下边缘接近硬切。
+后果：导航栏下方会有一条比较清楚的分界（App Store 也是），牌堆滑到那里会被截断得比较干脆。
+`onSearchTap` 参数保留但首页不再使用（`SearchView` sheet 仍从资料库等入口打开）。

@@ -45,13 +45,11 @@ struct SoftEdgeBlur: View {
     private var stops: [Gradient.Stop] {
         switch direction {
         case .blurredTopClearBottom:
-            // 0.52 × 176 ≈ 91pt：正好是「每日推荐」这行字的底边。
-            // 也就是说从屏幕顶到标题下方都是满强度，之后才往外渐隐 ——
-            // 之前 0.40 × 132 在标题处只剩一半，卡片上的字会透上来。
+            // 和 App Store 的导航栏一样：整块均匀，只在最后 6% 收一下边，
+            // 避免硬切出一道生硬的直线。高度由调用处给（导航栏 + 状态栏）。
             return [
                 .init(color: .black, location: 0),
-                .init(color: .black, location: 0.52),
-                .init(color: .black.opacity(0.45), location: 0.82),
+                .init(color: .black, location: 0.94),
                 .init(color: .clear, location: 1),
             ]
         case .blurredBottomClearTop:
@@ -68,7 +66,7 @@ struct SoftEdgeBlur: View {
 /// 纯背景模糊，不带任何 mask。
 private struct BlurBackdrop: UIViewRepresentable {
     func makeUIView(context: Context) -> UIVisualEffectView {
-        let view = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
         view.isUserInteractionEnabled = false
         return view
     }
