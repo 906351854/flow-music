@@ -244,3 +244,26 @@ RealityKit 拿到 12.05 / 12.15 / 12.26 … 这样的中间位置。
   动画用 `timingCurve(0.16, 0.62, 0.28, 1)`，时长 `0.28 + 距离×0.085`（上限 1.8s）。
   步长方向优先看速度：快速轻扫时位移可能很小，只看位移会把方向判反。
 后果：实测速度 → 张数：200pt/s ≈ 1 张，1000 ≈ 5–10 张，3000 ≈ 15–23 张，时长 0.37–1.8s。
+
+## D-022 顶部歌单入口改成「横向分段条 + 下拉玻璃网格」
+日期：2026-12-07
+背景：zed 给了两张参考图 —— iOS 相机的模式选择器（横向分段、选中项胶囊高亮）和
+相机的液态玻璃控制面板（三列圆形图标网格）。要求「左右动切换歌单，下滑展开二级菜单」。
+备选：
+- 保留原来的 sheet（歌单列表）：信息密度高，但要点一下、再选一下，两跳。
+- `Picker(.segmented)`：系统分段控件不能横向滚动，歌单几十个时排不下。
+决定：
+1. 顶部换成 `SourceSegmentedBar`：`ScrollView(.horizontal)` + `scrollTargetBehavior(.viewAligned)`
+   + `scrollPosition(id:anchor:.center)`。左右滑，松手后居中项生效。
+   切换动作放在 `onScrollPhaseChange == .idle` —— `scrollPosition` 在滑动过程中是连续更新的，
+   每帧切一次歌单会把接口打爆。
+2. 下滑展开 `SourceGlassMenu`：`.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 40))`，
+   三列圆形图标网格（58pt，黑色 30% 底 + 白色 SF Symbol）。
+3. 歌单清单抽成 `HomeSourceStore`，分段条和菜单共用，删掉 `HomeSourcePicker`。
+后果：
+- 抓条放在面板**底部**：面板从屏幕顶部落下来，收起是往上推，把手该在手指自然落点那一侧。
+  （参考图那种在顶部的，是往上弹的 sheet，方向相反。）
+- 面板宽度跟内容区走。Duo 模拟器的 TabView 页面只有 358pt、且贴左，这是模拟器的显示方式；
+  真机 iPhone Air 没有横向安全区，`maxWidth: .infinity` 就是全屏减 16。
+  期间试过 `containerRelativeFrame`、`UIScreen.bounds`、`window.bounds`、`nativeBounds` 反算，
+  在 Duo 上都拿不到 466 —— **不要在模拟器的安全区上浪费时间**。

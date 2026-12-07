@@ -64,289 +64,60 @@ struct HomeSource: Equatable, Hashable, Identifiable {
     }
 }
 
-// MARK: - 选择歌单
+// MARK: - 歌单清单
 
-/// 首页顶部的歌单选择器。
+/// 首页顶部的歌单来源清单：内置两个 + 「我喜欢的音乐」+ 自建歌单。
 ///
-/// 做成一张独立的表而不是 `Menu`：歌单可能很多，列表能滚动、能显示封面和曲目数，
-/// 也能顺手把「每日推荐 / 漫游」这两个内置来源和自己的歌单放在同一套视觉里。
-struct HomeSourcePicker: View {
-    let current: HomeSource
-    let onSelect: (HomeSource) -> Void
+/// 这段逻辑原本长在 `HomeSourcePicker`（一个 sheet）里。现在顶部换成
+/// 相机模式那种横向分段条、下拉展开玻璃网格，两者要共用同一份数据，
+/// 所以抽成 store —— 否则每开一次菜单就要重新拉一遍账号和歌单。
+@MainActor
+final class HomeSourceStore: ObservableObject {
+    @Published private(set) var playlists: [PlaylistSummary] = []
+    @Published private(set) var isLoading = false
+    @Published private(set) var failed: String?
 
-    @Environment(\.dismiss) private var dismiss
-    /// 和资料库共用同一个 UID 兜底，账号接口偶尔抽风时也能把歌单拉回来。
-    @AppStorage("library.lastUID") private var lastUID: Int = 0
-
-    @State private var playlists: [PlaylistSummary] = []
-    @State private var isLoading = false
-    @State private var failed: String?
-    /// 直接摊到大半屏 —— 歌单多的时候一进来就能看到一串，
-    /// 往下拖还能收到中号。
-    @State private var detent: PresentationDetent = .large
-
+    private var loaded = false
     private var isLoggedIn: Bool { MusicClient.shared.isLoggedIn }
 
-    private var liked: PlaylistSummary? {
+    var liked: PlaylistSummary? {
         if let special = playlists.first(where: \.isLikedMusic) { return special }
         return playlists.first { $0.name.contains("喜欢的音乐") }
     }
 
-    private var created: [PlaylistSummary] {
+    var created: [PlaylistSummary] {
         let likedID = liked?.id
         return playlists.filter { $0.id != likedID && !$0.isLikedMusic && $0.subscribed != true }
     }
 
-    var body: some View {
-        ZStack {
-            AppBackground()
-
-            ScrollView {
-                // LazyVStack：歌单可能有几百个，只给滚到眼前的那几行建视图、取封面。
-                // 用普通 VStack 的话一打开就几十上百张封面同时开始下载。
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    header
-                        .padding(.bottom, 8)
-
-                    sectionTitle("为你推荐")
-                    builtinRow(.daily,
-                               icon: "sparkles",
-                               detail: "每天更新一批，未登录也能听")
-                    builtinRow(.roam,
-                               icon: "shuffle",
-                               detail: "从喜欢的音乐和自建歌单里随机穿行")
-
-                    if isLoggedIn {
-                        sectionTitle("我的歌单")
-                            .padding(.top, 14)
-                        myRows
-                    } else {
-                        signInHint
-                            .padding(.top, 14)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 18)
-                .padding(.bottom, 32)
-            }
+    /// 分段条和菜单里排的全部来源。
+    /// 顺序固定：每日推荐 → 漫游 → 我喜欢的音乐 → 自建歌单。
+    var allSources: [HomeSource] {
+        var list: [HomeSource] = [.daily, .roam]
+        if let liked {
+            list.append(HomeSource(kind: .playlist,
+                                   name: liked.name,
+                                   playlistID: liked.id,
+                                   owned: true))
         }
-        .presentationDetents([.medium, .large], selection: $detent)
-        .presentationDragIndicator(.visible)
-        .task { await loadLibrary() }
-    }
-
-    // MARK: 头部
-
-    private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("选择歌单")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(.white)
-                Text("封面流摆的就是这个歌单的曲目")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondaryText)
-            }
-
-            Spacer(minLength: 12)
-
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.82))
-                    .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.10), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
+        for item in created {
+            list.append(HomeSource(kind: .playlist,
+                                   name: item.name,
+                                   playlistID: item.id,
+                                   owned: true))
         }
+        return list
     }
 
-    // MARK: 内置来源
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Theme.tertiaryText)
-            .padding(.top, 4)
+    func loadIfNeeded() async {
+        guard !loaded else { return }
+        await load()
     }
 
-    private func builtinRow(_ source: HomeSource, icon: String, detail: String) -> some View {
-        Button {
-            select(source)
-        } label: {
-            rowLabel(source, detail: detail) {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: source.kind == .daily
-                                ? [Theme.accent, Theme.ocean]
-                                : [Theme.violet, Theme.accentDeep],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        Image(systemName: icon)
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.94))
-                    }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: 我的歌单
-
-    @ViewBuilder
-    private var myRows: some View {
-        if isLoading && playlists.isEmpty {
-            HStack(spacing: 9) {
-                ProgressView().controlSize(.small).tint(Theme.accent)
-                Text("正在同步歌单…")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 12)
-        } else if let failed, playlists.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("歌单加载失败")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                Text(failed)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.tertiaryText)
-                    .lineLimit(3)
-                Button {
-                    Task { await loadLibrary(force: true) }
-                } label: {
-                    Text("重试")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                }
-                .buttonStyle(.plain)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-        } else if liked == nil && created.isEmpty {
-            Text("还没有歌单")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.tertiaryText)
-                .padding(.vertical, 10)
-        } else {
-            if let liked {
-                playlistRow(liked)
-            }
-            ForEach(created) { item in
-                playlistRow(item)
-            }
-        }
-    }
-
-    private func playlistRow(_ item: PlaylistSummary) -> some View {
-        let source = HomeSource(kind: .playlist,
-                                name: item.name,
-                                playlistID: item.id,
-                                owned: true)
-        return Button {
-            select(source)
-        } label: {
-            rowLabel(source, detail: "\(item.trackCount) 首") {
-                if item.coverURL != nil {
-                    ArtworkView(url: item.coverURL, cornerRadius: 13)
-                } else {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Theme.accentDeep, Theme.violet],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .overlay {
-                            Image(systemName: "heart.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.92))
-                        }
-                }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: 未登录
-
-    private var signInHint: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("登录后可以选自己的歌单")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(0.88))
-            Text("「我喜欢的音乐」和自建歌单会出现在这里，封面流直接摆它们的曲目。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.white.opacity(0.055),
-                    in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-    }
-
-    // MARK: 通用行
-
-    private func rowLabel<Tile: View>(_ source: HomeSource,
-                                      detail: String,
-                                      @ViewBuilder tile: () -> Tile) -> some View {
-        let selected = source == current
-
-        return HStack(spacing: 12) {
-            tile()
-                .frame(width: 46, height: 46)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(source.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(2)
-            }
-
-            Spacer(minLength: 8)
-
-            if selected {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-            }
-        }
-        .padding(10)
-        .background {
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .fill(selected ? Theme.accent.opacity(0.12) : Color.white.opacity(0.055))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 17, style: .continuous)
-                        .strokeBorder(selected ? Theme.accent.opacity(0.45) : Color.white.opacity(0.05),
-                                      lineWidth: 0.8)
-                }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
-    }
-
-    // MARK: 动作 / 数据
-
-    private func select(_ source: HomeSource) {
-        onSelect(source)
-        dismiss()
-    }
-
-    private func loadLibrary(force: Bool = false) async {
-        guard isLoggedIn else { return }
-        if !force {
-            guard playlists.isEmpty, !isLoading else { return }
+    func load(force: Bool = false) async {
+        guard isLoggedIn else {
+            loaded = true
+            return
         }
         guard !isLoading else { return }
 
@@ -356,14 +127,212 @@ struct HomeSourcePicker: View {
 
         do {
             let profile = try await MusicAPI.account()
-            guard let uid = profile?.userId ?? (lastUID > 0 ? lastUID : nil) else {
+            let cached = UserDefaults.standard.integer(forKey: "library.lastUID")
+            guard let uid = profile?.userId ?? (cached > 0 ? cached : nil) else {
                 failed = "取不到账号 UID，请稍后重试"
                 return
             }
-            lastUID = uid
+            UserDefaults.standard.set(uid, forKey: "library.lastUID")
             playlists = try await MusicAPI.userPlaylists(uid: uid, forceRefresh: force)
+            loaded = true
         } catch {
             failed = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 顶部的歌单切换条
+
+/// 相机模式那种横向分段条：左右滑，松手后居中那项成为当前歌单。
+///
+/// 为什么不用 `Picker(.segmented)`：系统分段控件不能横向滚动，
+/// 而歌单可能有几十个；相机那种「滑到哪算哪」也更贴合「换一摞牌」这个动作。
+struct SourceSegmentedBar: View {
+    let sources: [HomeSource]
+    let current: HomeSource
+    let onSelect: (HomeSource) -> Void
+    let onPullDown: () -> Void
+
+    /// 滚动后居中的那一项。
+    @State private var centeredID: String?
+    /// 已经通知出去的那一项，避免同一次滚动重复触发。
+    @State private var notifiedID: String?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(sources) { source in
+                    item(source)
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, 5)
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: $centeredID, anchor: .center)
+        .scrollClipDisabled()
+        .frame(maxWidth: 336)
+        .background {
+            Capsule(style: .continuous)
+                .fill(.black.opacity(0.30))
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(.white.opacity(0.08), lineWidth: 0.6)
+                }
+        }
+        // 下滑展开完整歌单。ScrollView 只吃横向，纵向这一笔能并行收到。
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 14)
+                .onEnded { value in
+                    guard value.translation.height > 24,
+                          abs(value.translation.height) > abs(value.translation.width) else { return }
+                    onPullDown()
+                }
+        )
+        .onAppear {
+            if centeredID == nil { centeredID = current.id }
+            notifiedID = current.id
+        }
+        .onChange(of: current.id) { _, id in
+            // 从菜单或播放器换过来时，把条也滚过去。
+            if centeredID != id {
+                withAnimation(.snappy(duration: 0.32)) { centeredID = id }
+            }
+            notifiedID = id
+        }
+        // 滚动停下才切换 —— `scrollPosition` 在滑动过程中是连续更新的，
+        // 每帧都切一次歌单会把接口打爆。
+        .onScrollPhaseChange { _, phase in
+            guard phase == .idle,
+                  let id = centeredID,
+                  id != notifiedID,
+                  let picked = sources.first(where: { $0.id == id }) else { return }
+            notifiedID = id
+            onSelect(picked)
+        }
+    }
+
+    private func item(_ source: HomeSource) -> some View {
+        let selected = source == current
+        return Text(source.name)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(selected ? Theme.accent : Color.white.opacity(0.70))
+            .lineLimit(1)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
+            .background {
+                if selected {
+                    Capsule(style: .continuous)
+                        .fill(.white.opacity(0.15))
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+                        }
+                }
+            }
+            .contentShape(Capsule())
+            .onTapGesture { onSelect(source) }
+            .id(source.id)
+    }
+}
+
+// MARK: - 下拉的玻璃菜单
+
+/// 从顶部下拉展开的完整歌单列表：液态玻璃面板 + 三列图标网格。
+/// 顶部的分段条只排得下几个，这里是全量。
+struct SourceGlassMenu: View {
+    let sources: [HomeSource]
+    let current: HomeSource
+    let isLoading: Bool
+    let onSelect: (HomeSource) -> Void
+    let onClose: () -> Void
+
+    /// 上滑收起时的跟手位移（只允许向上）。
+    @State private var dragUp: CGFloat = 0
+
+    private let columns = Array(
+        repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
+        count: 3
+    )
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if sources.isEmpty || isLoading {
+                ProgressView()
+                    .tint(.white)
+                    .padding(.vertical, 44)
+            } else {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(sources) { source in
+                        button(source)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 22)
+                .padding(.bottom, 14)
+            }
+
+            // 抓条在**底部**：这块面板是从屏幕顶部落下来的，收起是往上推，
+            // 把手该放在手指自然落点的这一侧。参考图那种在顶部的，是往上弹的 sheet。
+            Capsule()
+                .fill(.white.opacity(0.32))
+                .frame(width: 38, height: 5)
+                .padding(.bottom, 10)
+        }
+        .frame(maxWidth: .infinity)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 40, style: .continuous))
+        .offset(y: dragUp)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    dragUp = min(value.translation.height, 0)
+                }
+                .onEnded { value in
+                    if value.translation.height < -40 { onClose() }
+                    withAnimation(.snappy(duration: 0.3)) { dragUp = 0 }
+                }
+        )
+    }
+
+    private func button(_ source: HomeSource) -> some View {
+        let selected = source == current
+        return Button {
+            onSelect(source)
+        } label: {
+            VStack(spacing: 8) {
+                Circle()
+                    .fill(.black.opacity(selected ? 0.50 : 0.30))
+                    .overlay {
+                        Circle().strokeBorder(
+                            selected ? Theme.accent.opacity(0.78) : Color.white.opacity(0.10),
+                            lineWidth: selected ? 1.4 : 0.6
+                        )
+                    }
+                    .overlay {
+                        Image(systemName: symbol(for: source))
+                            .font(.system(size: 21, weight: .medium))
+                            .foregroundStyle(selected ? Theme.accent : Color.white.opacity(0.92))
+                    }
+                    .frame(width: 58, height: 58)
+
+                Text(source.name)
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.accent : Color.white.opacity(0.78))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func symbol(for source: HomeSource) -> String {
+        switch source.kind {
+        case .daily: return "sparkles"
+        case .roam: return "shuffle"
+        case .playlist:
+            return source.name.contains("喜欢") ? "heart.fill" : "music.note"
         }
     }
 }

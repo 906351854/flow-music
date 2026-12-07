@@ -28,7 +28,10 @@ struct HomeView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading = true
     @State private var failed: String?
-    @State private var showPicker = false
+    /// 顶部下拉展开的完整歌单网格。
+    @State private var showSourceMenu = false
+    /// 歌单清单（分段条和菜单共用同一份）。
+    @StateObject private var sourceStore = HomeSourceStore()
     /// 每次换来源 +1。先发后到的旧请求据此丢弃，
     /// 否则快速连点两个歌单时，慢的那个回来会把画面盖回去。
     @State private var generation = 0
@@ -63,45 +66,56 @@ struct HomeView: View {
     private static let snapAnimation: Animation = .snappy(duration: 0.38, extraBounce: 0.03)
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                // 动态弥散流光：颜色取自正在播放曲目的封面主题色，
-                // 播放时跟着实时音频的能量 / 低频 / 节拍律动。
-                // 只在首页用 —— 其他页面仍是静态的 AppBackground，
-                // 免得每屏都在跑全屏着色器。
-                FlowAurora()
+        // 菜单和导航栈并列在根 ZStack 里：只有这样才能拿到整块屏幕的宽度。
+        // 挂在 `overlay` 上的话，提议尺寸是导航栈的内容区（Duo 上左右各有 54pt
+        // 安全区，只剩 358pt），玻璃面板会缩在中间、右边露出导航栏按钮。
+        ZStack(alignment: .top) {
+            NavigationStack {
+                ZStack {
+                    // 动态弥散流光：颜色取自正在播放曲目的封面主题色，
+                    // 播放时跟着实时音频的能量 / 低频 / 节拍律动。
+                    // 只在首页用 —— 其他页面仍是静态的 AppBackground，
+                    // 免得每屏都在跑全屏着色器。
+                    FlowAurora()
 
-                content
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            // 标题就是歌单切换入口：带一个向下的箭头，点开是歌单列表。
-            // 铺导航栏底色会在下沿切出一条明暗分界，和模糊封面接不上，
-            // 所以背景继续交给页面里的渐变压暗。
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    sourceButton
+                    content
                 }
-                // 头像回左上角，搜索挪到右上角 —— 一头一尾两个 33pt 玻璃圆钮。
-                // 状态角标（转圈 / 换一批）跟在头像右边。
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 10) {
-                        AvatarButton(action: onAvatarTap)
-                        leadingStatus
+                .navigationBarTitleDisplayMode(.inline)
+                // 标题就是歌单切换入口：带一个向下的箭头，点开是歌单列表。
+                // 铺导航栏底色会在下沿切出一条明暗分界，和模糊封面接不上，
+                // 所以背景继续交给页面里的渐变压暗。
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        SourceSegmentedBar(
+                            sources: sourceStore.allSources,
+                            current: source,
+                            onSelect: { pick($0) },
+                            onPullDown: { openSourceMenu() }
+                        )
+                    }
+                    // 头像回左上角，搜索挪到右上角 —— 一头一尾两个 33pt 玻璃圆钮。
+                    // 状态角标（转圈 / 换一批）跟在头像右边。
+                    ToolbarItem(placement: .topBarLeading) {
+                        HStack(spacing: 10) {
+                            AvatarButton(action: onAvatarTap)
+                            leadingStatus
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        searchButton
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    searchButton
-                }
+                .toolbarBackground(.hidden, for: .navigationBar)
             }
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showPicker) {
-                HomeSourcePicker(current: source) { picked in
-                    pick(picked)
-                }
+
+            // 菜单盖在导航栏之上：从顶部下拉、点空白收起。
+            if showSourceMenu {
+                sourceMenuLayer
             }
         }
         .task {
             if tracks.isEmpty { await bootstrap() }
+            await sourceStore.loadIfNeeded()
         }
         .onChange(of: player.queueSource) { _, newValue in
             syncWithPlayer(newValue)
@@ -112,30 +126,6 @@ struct HomeView: View {
     }
 
     // MARK: - 顶部
-
-    private var sourceButton: some View {
-        Button {
-            showPicker = true
-        } label: {
-            HStack(spacing: 4) {
-                Text(source.name)
-                    .font(.system(size: 17, weight: .semibold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .opacity(0.62)
-                    .offset(y: 0.5)
-            }
-            .foregroundStyle(.white)
-            // 顶栏模糊弱了 40% 之后，卡片上的字会透到标题下面 ——
-            // 投影加重一档，保证标题在任何封面颜色上都立得住。
-            .shadow(color: .black.opacity(0.9), radius: 12, y: 2)
-            .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("选择歌单，当前是\(source.name)")
-    }
 
     /// 右上角搜索。尺寸与左上角头像按钮一致（33pt 玻璃圆），
     /// 两者同一行 —— 「头像 / 搜索」一头一尾，中间留给歌单标题。
@@ -173,6 +163,43 @@ struct HomeView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("换一批漫游")
         }
+    }
+
+    // MARK: - 歌单菜单
+
+    /// 下拉展开的玻璃网格。盖在导航栏之上，点空白处收起。
+    private var sourceMenuLayer: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .onTapGesture { closeSourceMenu() }
+
+            SourceGlassMenu(
+                sources: sourceStore.allSources,
+                current: source,
+                isLoading: sourceStore.isLoading,
+                onSelect: { picked in
+                    closeSourceMenu()
+                    pick(picked)
+                },
+                onClose: { closeSourceMenu() }
+            )
+            // 面板宽度跟内容区走。真机上内容区就是整块屏幕（iPhone Air 没有
+            // 横向安全区），左右各留 8pt；Duo 模拟器的 TabView 页面只有 358pt，
+            // 那是模拟器的显示方式，不影响真机。
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private func openSourceMenu() {
+        DeckHaptics.tick(intensity: 0.7)
+        withAnimation(.snappy(duration: 0.34)) { showSourceMenu = true }
+    }
+
+    private func closeSourceMenu() {
+        withAnimation(.snappy(duration: 0.28)) { showSourceMenu = false }
     }
 
     // MARK: - 状态分支
@@ -241,7 +268,7 @@ struct HomeView: View {
             Text("这个歌单里还没有曲目")
                 .font(.system(size: 14, weight: .medium))
             Button {
-                showPicker = true
+                openSourceMenu()
             } label: {
                 Text("换一个歌单")
                     .font(.system(size: 13, weight: .semibold))
@@ -645,7 +672,6 @@ struct HomeView: View {
     // MARK: - 来源切换
 
     private func pick(_ picked: HomeSource) {
-        showPicker = false
         // 点的还是当前这个：漫游就换一批，其余什么也不做。
         if picked == source {
             if picked.kind == .roam {
@@ -690,7 +716,7 @@ struct HomeView: View {
         if env["HOME_SOURCE"] == "roam" {
             await load(.roam)
             applyDebugHooks()
-            if env["HOME_PICKER"] == "1" { showPicker = true }
+            if env["HOME_MENU"] == "1" { openSourceMenu() }
             return
         }
         #endif
@@ -706,7 +732,7 @@ struct HomeView: View {
 
         #if DEBUG
         applyDebugHooks()
-        if ProcessInfo.processInfo.environment["HOME_PICKER"] == "1" { showPicker = true }
+        if ProcessInfo.processInfo.environment["HOME_MENU"] == "1" { openSourceMenu() }
         #endif
     }
 

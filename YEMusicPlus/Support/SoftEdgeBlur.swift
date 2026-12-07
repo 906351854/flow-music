@@ -33,21 +33,35 @@ struct SoftEdgeBlur: View {
         BlurBackdrop()
             .mask(
                 LinearGradient(
-                    stops: [
-                        // 整体乘 0.6：`UIVisualEffectView` 的模糊半径是材质预设的，
-                        // 公开 API 改不了，能调的是「这层模糊有多实」——
-                        // alpha 越低，透出来的清晰背景越多，观感就是强度变弱。
-                        // 1.0 / 0.45 → 0.60 / 0.27，正好弱 40%。
-                        .init(color: .black.opacity(0.60), location: 0),
-                        // 前 40% 保持同一强度 —— 那一段正好压在导航栏 / 播放条底下。
-                        .init(color: .black.opacity(0.60), location: 0.40),
-                        .init(color: .black.opacity(0.27), location: 0.75),
-                        .init(color: .clear, location: 1),
-                    ],
+                    stops: stops,
                     startPoint: direction == .blurredTopClearBottom ? .top : .bottom,
                     endPoint: direction == .blurredTopClearBottom ? .bottom : .top
                 )
             )
+    }
+
+    /// 两端的渐变不同：顶部要一直压到导航栏标题下方（那一段文字最密），
+    /// 底部只要盖住播放条本身，满强度区就短一些。
+    private var stops: [Gradient.Stop] {
+        switch direction {
+        case .blurredTopClearBottom:
+            // 0.52 × 176 ≈ 91pt：正好是「每日推荐」这行字的底边。
+            // 也就是说从屏幕顶到标题下方都是满强度，之后才往外渐隐 ——
+            // 之前 0.40 × 132 在标题处只剩一半，卡片上的字会透上来。
+            return [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: 0.52),
+                .init(color: .black.opacity(0.45), location: 0.82),
+                .init(color: .clear, location: 1),
+            ]
+        case .blurredBottomClearTop:
+            return [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: 0.40),
+                .init(color: .black.opacity(0.45), location: 0.75),
+                .init(color: .clear, location: 1),
+            ]
+        }
     }
 }
 
