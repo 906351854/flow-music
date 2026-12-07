@@ -28,7 +28,10 @@ struct RootView: View {
                 // safeAreaInset 会把负 spacing 钳回 0，所以下移用 offset：
                 // 视觉上贴近屏幕底部圆角，安全区占位仍保持不变。
                 dock
-                    .offset(y: 24)
+                    // 对齐 iOS 系统搜索框的高度：zed 用对比图标注，播放条
+                    // 要和设置页底部那个「搜索」框处在同一水平线。
+                    // 真机实测 24pt 会压到 home indicator，3pt 才是系统搜索框的高度。
+                    .offset(y: 3)
             }
             .animation(.smooth(duration: 0.28), value: player.current?.id)
             // 正在播放页和「选择歌单」同款弹出样式：sheet + 拖拽指示条。
