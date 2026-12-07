@@ -109,7 +109,14 @@ struct HomeView: View {
                         }
                     } else {
                         ToolbarItem(placement: .principal) {
-                            sourcePullDown
+                            SourceMenuButton(
+                                sources: sourceStore.allSources,
+                                current: source,
+                                onPick: { pick($0) }
+                            )
+                            // 播放时 body 会跟着进度频繁重算，不拦一下的话
+                            // 系统菜单里的文字会跟着一起闪。
+                            .equatable()
                         }
                         // 头像回左上角，搜索挪到右上角 —— 一头一尾两个 33pt 玻璃圆钮。
                         // 状态角标（转圈 / 换一批）跟在头像右边。
@@ -196,77 +203,10 @@ struct HomeView: View {
 
     // MARK: - 顶部控件
 
-    /// 歌单入口：pull-down button。按钮上是当前歌单，点开是完整列表。
-    private var sourcePullDown: some View {
-        Menu {
-            ForEach(sourceStore.allSources) { item in
-                Button {
-                    pick(item)
-                } label: {
-                    if item == source {
-                        Label(item.name, systemImage: "checkmark")
-                    } else {
-                        Text(item.name)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(source.name)
-                    .font(.system(size: 16, weight: .semibold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .opacity(0.72)
-                    .offset(y: 0.5)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            // 和右上角的搜索钮同一种材质：液态玻璃胶囊。
-            .glassEffect(.regular.interactive(), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .accessibilityLabel("选择歌单，当前是\(source.name)")
-    }
-
-    /// 系统搜索框的样子：灰底、圆角、左边放大镜、占位「搜索」、有内容时出清除钮。
-    /// 不是 combo box —— 没有描边，也没有右边那个下拉箭头。
+    /// 系统搜索框。手拼的那版在字号、清除钮、光标上总差一点，直接包 `UISearchTextField`。
     private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.42))
-
-            TextField("搜索", text: $searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .foregroundStyle(.white)
-                .focused($searchFocused)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-
-            if !searchQuery.isEmpty {
-                Button {
-                    searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.38))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6.5)
-        .background(
-            Color.white.opacity(0.11),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-        .frame(width: 248)
+        SystemSearchField(text: $searchQuery, autoFocus: searchActive)
+            .frame(width: 248, height: 36)
     }
 
     /// 搜索模式下从导航栏下方落下来的结果面板。
@@ -959,6 +899,58 @@ struct HomeView: View {
         }
     }
     #endif
+}
+
+// MARK: - 顶部歌单按钮
+
+/// pull-down 歌单按钮。
+///
+/// 做成独立的 `Equatable` 视图：播放时 HomeView 的 body 会跟着播放进度频繁重算，
+/// 如果每次都重建这个 `Menu`，系统弹窗里的文字会跟着一起闪。
+/// 参数（歌单清单、当前项）没变就跳过 body，菜单内容不重建。
+private struct SourceMenuButton: View, Equatable {
+    let sources: [HomeSource]
+    let current: HomeSource
+    let onPick: (HomeSource) -> Void
+
+    static func == (lhs: SourceMenuButton, rhs: SourceMenuButton) -> Bool {
+        lhs.sources == rhs.sources && lhs.current == rhs.current
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(sources) { item in
+                Button {
+                    onPick(item)
+                } label: {
+                    if item == current {
+                        Label(item.name, systemImage: "checkmark")
+                    } else {
+                        Text(item.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(current.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .opacity(0.72)
+                    .offset(y: 0.5)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 13)
+            // 和两侧 33pt 的玻璃圆钮齐平。
+            .frame(height: 33)
+            .glassEffect(.regular.interactive(), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("选择歌单，当前是\(current.name)")
+    }
 }
 
 // MARK: - 可动画的牌堆

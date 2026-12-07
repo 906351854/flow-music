@@ -303,3 +303,19 @@ D-023 里那版搜索框是 combo box 的观感（黑底 + 描边 + 右侧下拉
    和头像、搜索钮同一种材质。
 后果：导航栏的三件东西（头像、歌单、搜索）视觉上成套；顶部模糊往下逐渐化开，
 牌堆滑进导航栏时是「慢慢清晰」而不是被一条线切断。
+
+## D-025 搜索框换成 UISearchTextField；歌单钮对齐 33pt；菜单防闪
+日期：2026-12-07
+背景：zed 三条 ——「搜索用 SEARCH FIELDS 控件」「每日推荐这个按钮也和旁边两个按钮统一高度」
+「播放歌曲的时候展开菜单的文字会同步闪烁」。
+决定：
+1. 新增 `Support/SystemSearchField.swift`，包 `UISearchTextField`。
+   之前手拼的版本在放大镜粗细、清除钮、光标、圆角上总差一点；
+   `.searchable` 又不能塞进 toolbar 的 principal 位。
+   `autoFocus` 用 Coordinator 里的 `didFocus` 只触发一次，避免每次 update 都抢键盘。
+2. 歌单 pull-down 的 label 设 `.frame(height: 33)`，和头像、搜索圆钮齐平。
+3. 闪烁的根因：HomeView 用 `@EnvironmentObject` 观察 player，播放时 `currentTime`
+   持续发布 → body 频繁重算 → toolbar 里的 `Menu` 每次重建 → 系统弹窗内容跟着重排。
+   把歌单按钮抽成 `SourceMenuButton: View, Equatable`（比较 sources + current），
+   外面加 `.equatable()`，参数没变就跳过 body，菜单内容不重建。
+   闭包 `onPick` 不参与比较 —— 它固定指向 `pick(_:)`，行为不随状态变化。
