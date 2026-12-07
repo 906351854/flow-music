@@ -53,6 +53,9 @@ struct HomeView: View {
     @State private var fastScroll = false
     /// 正中那张是否被按住 —— 透传给 3D 牌堆做下沉回弹。
     @State private var centerPressed = false
+    /// 这一笔触摸是否已经变成拖动。是的话抬起时不触发播放 ——
+    /// 否则从封面上开始滑牌，松手会顺带把歌切了。
+    @State private var centerDragged = false
 
     /// 吸附动画。取 Apple `.snappy` 的手感：0.38 秒到位、末端几乎不过冲。
     /// 用弹簧而不是 easeOut —— 弹簧的加速度在起步和收尾都是连续的，
@@ -124,7 +127,10 @@ struct HomeView: View {
                     .offset(y: 0.5)
             }
             .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.55), radius: 8, y: 1)
+            // 顶栏模糊弱了 40% 之后，卡片上的字会透到标题下面 ——
+            // 投影加重一档，保证标题在任何封面颜色上都立得住。
+            .shadow(color: .black.opacity(0.9), radius: 12, y: 2)
+            .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -352,21 +358,48 @@ struct HomeView: View {
     /// 只有正中这张可点 —— 上下露出的封面一律不可点。想翻页只能拖，杜绝误触。
     private func centerHitTarget(_ m: DeckMetrics, center: Int) -> some View {
         let size = m.side * DeckPose.scale(0)
-        return Button {
-            guard let track = tracks[safe: center] else { return }
-            if player.current?.id == track.id {
-                player.togglePlayPause()
-            } else {
-                player.play(track: track, in: tracks, source: source.queueSource)
-            }
-        } label: {
-            Color.clear
-                .frame(width: size, height: size)
-                .contentShape(Rectangle())
+        return Color.clear
+            .frame(width: size, height: size)
+            .contentShape(Rectangle())
+            // 这里**不能用 Button**：舞台的拖动手势是 `simultaneousGesture`，
+            // 两者并行识别，从封面上开始滑牌时 Button 仍会判成一次 tap，
+            // 于是「滑一张 = 顺手切歌」。改成自己判位移的手势：
+            // 位移超过 8pt 就标记为拖动，抬起时不再触发播放。
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let moved = abs(value.translation.height) > 8
+                            || abs(value.translation.width) > 8
+                        if moved {
+                            centerDragged = true
+                            // 拖动了就不是「按住」，把下沉态收回来。
+                            if centerPressed { centerPressed = false }
+                        } else if !centerPressed {
+                            centerPressed = true
+                        }
+                    }
+                    .onEnded { _ in
+                        centerPressed = false
+                        guard !centerDragged else {
+                            centerDragged = false
+                            return
+                        }
+                        tapCenter(center)
+                    }
+            )
+            .position(x: m.width / 2, y: m.centerY)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(tracks[safe: center].map { "播放 \($0.name)" } ?? "播放")
+    }
+
+    /// 正中那张被点：正在放它就播放 / 暂停，否则从这首开始放。
+    private func tapCenter(_ center: Int) {
+        guard let track = tracks[safe: center] else { return }
+        if player.current?.id == track.id {
+            player.togglePlayPause()
+        } else {
+            player.play(track: track, in: tracks, source: source.queueSource)
         }
-        .buttonStyle(CenterPressStyle(pressed: $centerPressed))
-        .position(x: m.width / 2, y: m.centerY)
-        .accessibilityLabel(tracks[safe: center].map { "播放 \($0.name)" } ?? "播放")
     }
 
     // MARK: - 信息区
@@ -543,34 +576,37 @@ struct HomeView: View {
             }
     }
 
-    /// 松手时按「这一笔的方向 + 惯性落点」结算，而不是按手指停在哪。
+    /// 松手结算：取当前屏幕位置，再按 UIScrollView 的减速模型加上惯性段。
+    ///
+    /// 之前是「预测落点 → 取整 → clamp 到 ±2 张」，有两个问题：
+    /// ① 一次最多 2 张，快速长滑被硬截断，看起来就是「滑过头又弹回来」；
+    /// ② 落点固定、时长固定，没有「越滑越慢」的过程。
+    ///
+    /// 现在用系统的减速模型：`v(t) = v0 · 0.998^(1000t)`，
+    /// 积分得到总滑行距离 `v0 · τ`（τ ≈ 0.4995s）。0.998 是
+    /// `UIScrollView.DecelerationRate.normal`，和列表滚动的惯性是同一套数。
     private func endVerticalDrag(_ value: DragGesture.Value, metrics m: DeckMetrics) {
         guard !tracks.isEmpty else { return }
 
-        // 回到预测位移：松手那一刻系统会预测手指的落点，轻扫也能稳稳翻一张，
-        // 比只看实际位移顺手。灵敏度靠两层压住 ——
-        // 普通模式一次最多 2 张；慢拖必须真的越过半张才算数（预测值小，取整后是 0）。
-        //
-        // 步长按方向取：上下两侧露出的宽度不同（下方那张露出得多），
-        // 用同一个步长的话，往下拖会明显比往上拖发沉。
-        let predicted = value.predictedEndTranslation.height * (fastScroll ? 1.9 : 1.0)
-        let step = m.step(for: predicted != 0 ? predicted : value.translation.height)
-        let raw = -predicted / step
-        var stepCount = Int(raw.rounded())
-        if !fastScroll, abs(stepCount) < 1 {
-            // 慢拖没过半张，但手上有明显的快扫速度 → 认 1 张。
-            if value.velocity.height < -1300 { stepCount = 1 }
-            else if value.velocity.height > 1300 { stepCount = -1 }
-        }
-        let limit = fastScroll ? 8 : 2
-        stepCount = min(max(stepCount, -limit), limit)
-
-        let target = min(max(index + stepCount, 0), tracks.count - 1)
-
-        // 从**当前屏幕位置**继续，而不是从目标位置起跳：
-        // 先把正在跑的偏移量折算进 visualIndex，再动画到吸附点。
-        // 不这么做的话，松手那一瞬会先跳一张、再弹回来。
+        // 步长按方向取。优先用速度判方向：快速轻扫时位移可能很小甚至为 0，
+        // 只看位移会把「往下甩」当成往上，步长取错、翻的张数就跟着错。
+        let direction = value.velocity.height != 0
+            ? value.velocity.height
+            : value.translation.height
+        let step = m.step(for: direction)
+        // 当前屏幕位置（连续）。`drag` 已经过 rubber band，这就是用户看到的位置。
         let current = visualIndex - drag / step
+
+        let tau: CGFloat = 0.4995
+        let gain: CGFloat = fastScroll ? 1.9 : 1.0
+        let inertia = value.velocity.height * tau * gain
+
+        // 手指已经走完的位移算在 `current` 里，这里只追加惯性段。
+        let projected = current - inertia / step
+        var target = Int(projected.rounded())
+        target = min(max(target, 0), tracks.count - 1)
+
+        // 从当前屏幕位置继续，避免「先跳一张再弹回」。
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -582,7 +618,12 @@ struct HomeView: View {
         liveSlot = target
         fastScroll = false
         index = target
-        withAnimation(Self.snapAnimation) {
+
+        // 惯性动画：先快后慢，距离越远走越久。
+        // 上限 1.8s —— 一次甩二十几张时再长就成了一条糊线，反而看不出经过了几张。
+        let distance = abs(CGFloat(target) - current)
+        let duration = min(max(0.28 + distance * 0.085, 0.32), 1.8)
+        withAnimation(.timingCurve(0.16, 0.62, 0.28, 1, duration: duration)) {
             visualIndex = CGFloat(target)
         }
     }
@@ -794,22 +835,6 @@ private struct AnimatedDeck: View, Animatable {
             metrics: metrics,
             pressed: pressed
         )
-    }
-}
-
-// MARK: - 按压反馈
-
-/// 把按钮的按下状态报告给外面，由 3D 牌堆去缩放正中那只盒子。
-///
-/// 改造前按下态是 SwiftUI 的 scaleEffect 直接作用在卡片上；现在卡片在 RealityKit 里，
-/// 所以这里只负责把 `isPressed` 透传出去，下沉和回弹由 `AlbumDeck3D` 统一做，
-/// 避免出现「两套动画各走各的」。
-private struct CenterPressStyle: ButtonStyle {
-    @Binding var pressed: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .onChange(of: configuration.isPressed) { _, on in pressed = on }
     }
 }
 

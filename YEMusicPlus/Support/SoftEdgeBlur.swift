@@ -34,10 +34,14 @@ struct SoftEdgeBlur: View {
             .mask(
                 LinearGradient(
                     stops: [
-                        .init(color: .black, location: 0),
-                        // 前 40% 保持满强度 —— 那一段正好压在导航栏 / 播放条底下。
-                        .init(color: .black, location: 0.40),
-                        .init(color: .black.opacity(0.45), location: 0.75),
+                        // 整体乘 0.6：`UIVisualEffectView` 的模糊半径是材质预设的，
+                        // 公开 API 改不了，能调的是「这层模糊有多实」——
+                        // alpha 越低，透出来的清晰背景越多，观感就是强度变弱。
+                        // 1.0 / 0.45 → 0.60 / 0.27，正好弱 40%。
+                        .init(color: .black.opacity(0.60), location: 0),
+                        // 前 40% 保持同一强度 —— 那一段正好压在导航栏 / 播放条底下。
+                        .init(color: .black.opacity(0.60), location: 0.40),
+                        .init(color: .black.opacity(0.27), location: 0.75),
                         .init(color: .clear, location: 1),
                     ],
                     startPoint: direction == .blurredTopClearBottom ? .top : .bottom,
