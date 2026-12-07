@@ -88,12 +88,12 @@ struct HomeView: View {
                     content
                         .opacity(searchActive ? 0 : 1)
                 }
-                // 搜索模式下结果从导航栏下方落下来，盖住牌堆。
-                .overlay(alignment: .top) {
-                    // 没输入、也没在搜时不占位 —— 否则导航栏下面会挂一个空面板。
+                // 搜索结果铺满整页（不再是浮动面板）：牌堆已淡出，
+                // 列表直接落在流光背景上。
+                .overlay {
                     if searchActive && (!searchResults.isEmpty || isSearchingInline) {
                         searchResultsPanel
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .transition(.opacity)
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)
@@ -226,9 +226,10 @@ struct HomeView: View {
             .frame(height: 33)
     }
 
-    /// 搜索模式下从导航栏下方落下来的结果面板。
+    /// 搜索结果铺满整页：没有浮动面板的圆角、玻璃、边框和阴影，
+    /// 牌堆淡出后列表直接落在流光背景上。
     private var searchResultsPanel: some View {
-        VStack(spacing: 0) {
+        Group {
             if isSearchingInline && searchResults.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).tint(.white)
@@ -237,7 +238,8 @@ struct HomeView: View {
                         .foregroundStyle(.white.opacity(0.70))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .padding(.horizontal, 28)
+                .padding(.top, 20)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -255,27 +257,12 @@ struct HomeView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
                 }
-                .frame(maxHeight: 360)
             }
         }
-        // 内容缩进，让时长数字收进面板圆角内，不贴边、不溢到面板外。
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        // 透明玻璃：牌堆已在搜索时隐藏，透出来的是干净的流光背景，
-        // 不会再有歌名和封面叠到结果文字上。
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(.white.opacity(0.10), lineWidth: 0.8)
-        }
-        .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private func openSearch() {
