@@ -451,3 +451,25 @@ D-032 把播放条压到 44pt（对齐 iOS 搜索框），比红心钮矮 6pt，
 后果：D-032 的 44pt 被本条取代。澄清：D-033 定的 offset=3pt 只管**垂直位置**
 （播放条中心对齐左图搜索框），D-034 管**自身高度**（对齐右侧红心钮），两条不冲突。
 真机截图确认播放条与红心钮顶底齐平，且未压到 home indicator。
+
+## D-035 Duo 适配暂缓，API 路径已查清（0.6.0 不含）
+日期：2026-12-08
+背景：zed 要求给 Duo 做专门适配 —— 头像 / 搜索 / 爱心按 Apple 标准放进右侧状态栏，
+内屏做横屏适配，并让竖向封面流随铰链展开角度连续变成横向。
+本轮先做发布，适配暂缓（zed 指示："先不要适配 duo 了，直接上传"）。
+调研结论（已被临时探针 DuoProbe 验证，探针已随提交回退删除）：
+- 铰链状态有两条取法：SwiftUI 的 `.onHingeChange { old, new in }`，
+  回调里 `DeviceHingeContext.hinge?.angle`（`SwiftUI.Angle`）+ `.status`
+  （closed / partiallyOpen / fullyOpen），可用度 iOS 27.1+；
+  UIKit 的 `UIHingeInteraction`（挂到 UIView 上）回调里给 `UIHinge.angle`（弧度）与
+  `UIHinge.status`，同样 iOS 27.1+。项目部署目标 26.1，需 `#available` 包裹。
+- Duo 模拟器（iOS 27.1 runtime，设备名 "iPhone Duo"）可用于验证；
+  `simctl install/launch` 在当前沙箱下会被 SIGKILL 打断，真机验证走
+  `xcrun devicectl` 那条路（见 tools/install_manual.sh）。
+- 封面流轴向连续变形的技术路线：牌堆当前沿世界 Y 轴排布、每张绕 X 轴倾斜，
+  要变成横向，最省事的是对整摞牌施加绕 Z 轴的 R_z(θ) 旋转（θ 由铰链角度驱动），
+  卡片自身姿态仍用 R_x(tilt) —— 合成 R_z(θ)·R_x(tilt) 后，
+  堆叠方向随 θ 从纵向连续转到横向，倾角轴也跟着从 X 转到 Y。
+  需要另算一条"横向条带"解算表（当前 stripUp/stripDown 是按纵向投影反解的）。
+决定：0.6.0 只做发布，Duo 适配单独立项；上述结论写进本 ADR 以免下次重新查。
+后果：Duo 适配相关代码未进入 0.6.0；`YEMusicPlusApp.swift` 保持 `RootView()` 入口。
