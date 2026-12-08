@@ -613,6 +613,14 @@ section { position: relative; }
 .t-mode { grid-column: span 4; }
 .t-nine { grid-column: span 6; }
 .t-aurora { grid-column: span 12; }
+/* 更新日志卡片：三列一行 */
+.t-log { grid-column: span 4; }
+.t-log .ver {
+  display: inline-block; margin-top: 14px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .1em;
+  color: var(--mute); opacity: .7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 .aurora-stage {
   position: relative; margin-top: 18px; height: 158px; border-radius: 18px;
   overflow: hidden; background: #05070b;
@@ -831,6 +839,13 @@ section { position: relative; }
   font-size: 13.5px; line-height: 1.75; color: var(--mute);
 }
 .notice b { color: var(--ink); font-weight: 600; }
+.notice a { color: var(--mint); text-decoration: none; border-bottom: 1px solid rgba(107, 235, 214, .35); }
+.notice a:hover { border-bottom-color: var(--mint); }
+.tile p code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .92em; padding: 1px 5px; border-radius: 6px;
+  background: rgba(255, 255, 255, .08); color: var(--ink);
+}
 
 /* ---------- 页脚 ---------- */
 footer { border-top: 1px solid var(--line); padding: 40px 0 70px; font-size: 12px; color: var(--dim); line-height: 1.9; }
@@ -863,6 +878,7 @@ footer a:hover { color: #fff; }
   .t-hdr, .t-hz { grid-column: span 12; }
   .t-cache, .t-heart, .t-mode { grid-column: span 12; }
   .t-nine, .t-zero { grid-column: span 12; }
+  .t-log { grid-column: span 6; }
   .stats { grid-template-columns: repeat(2, 1fr); gap: 40px 18px; }
   .steps { grid-template-columns: 1fr; }
 }
@@ -913,6 +929,7 @@ footer a:hover { color: #fff; }
       <a href="#lyrics">歌词</a>
       <a href="#source">音源</a>
       <a href="#detail">细节</a>
+      <a href="#whatsnew">更新</a>
       <a href="#install">安装</a>
       <a href="https://github.com/906351854/flow-music" target="_blank" rel="noopener">GitHub</a>
       <a class="nav-cta" href="https://github.com/906351854/flow-music/releases/latest/download/FlowMusic-unsigned.ipa">下载</a>
@@ -926,10 +943,10 @@ footer a:hover { color: #fff; }
   <section class="hero">
     <div class="shell hero-grid">
       <div>
-        <a class="hero-badge rise" href="https://github.com/906351854/flow-music/releases/tag/v0.5.0" target="_blank" rel="noopener">
+        <a class="hero-badge rise" href="https://github.com/906351854/flow-music/releases/tag/v0.6.0" target="_blank" rel="noopener">
           <img src="icon.png" alt="">
           <b>Flow Music</b>
-          <i>0.5.0</i>
+          <i>0.6.0</i>
           <span>1.1 MB · iOS 26.1+</span>
         </a>
 
@@ -1309,6 +1326,65 @@ footer a:hover { color: #fff; }
     <div class="stat" data-reveal style="--d:300ms">
       <div class="n"><span data-count="1.1" data-decimals="1">1.1</span><small> MB</small></div>
       <div class="l">安装包大小</div>
+    </div>
+  </section>
+
+  <!-- ============ 更新日志 ============ -->
+  <section class="band" id="whatsnew">
+    <div class="shell">
+      <div class="band-head center" data-reveal>
+        <div class="eyebrow">Changelog</div>
+        <h2 class="headline">0.6.0，<em>把手感调回来</em>。</h2>
+        <p class="sub">这一版没有新玩法，全是把上一版欠下的手感一一还回来：<strong>玻璃不再套两层、菜单交回系统、搜索铺满整页、播放条回到它该在的位置</strong>。</p>
+      </div>
+
+      <div class="bento">
+        <div class="tile t-log" data-reveal>
+          <div class="kicker">Top Bar</div>
+          <h3>玻璃只留一层</h3>
+          <p>工具栏按钮本身已经带了液态玻璃，再叠一次 <code>.glassEffect</code> 就会套出双环。三个按钮现在都只用系统原生那一层。</p>
+          <div class="ver">顶部工具栏</div>
+        </div>
+
+        <div class="tile t-log" data-reveal style="--d:120ms">
+          <div class="kicker v">Menu</div>
+          <h3>歌单回到系统菜单</h3>
+          <p>每日推荐、漫游、资料库歌单改用原生 Context Menu 展开，弹出动效和选中态都由系统接管，不再自绘一套。</p>
+          <div class="ver">首页歌单入口</div>
+        </div>
+
+        <div class="tile t-log" data-reveal style="--d:240ms">
+          <div class="kicker a">Search</div>
+          <h3>搜索铺满整页</h3>
+          <p>去掉浮在上面的结果面板，搜索结果直接铺成全屏瀑布流。搜索时牌堆整体淡出，封面和歌名不会再从背后透出来。</p>
+          <div class="ver">全页搜索</div>
+        </div>
+
+        <div class="tile t-log" data-reveal>
+          <div class="kicker o">Cancel</div>
+          <h3>「取消」钉在最右</h3>
+          <p>搜索框展开后取消按钮固定在最右侧，不会被输入框挤走。输入框也换成系统 <code>UISearchTextField</code>，字号和光标不再差半格。</p>
+          <div class="ver">搜索态工具栏</div>
+        </div>
+
+        <div class="tile t-log" data-reveal style="--d:120ms">
+          <div class="kicker r">Player Bar</div>
+          <h3>播放条回到该在的位置</h3>
+          <p>下移到底部 home indicator 的系统间距，左右各内缩一截；高度对齐右侧红心钮的 50pt 胶囊，不再压到小白条。</p>
+          <div class="ver">底部播放条</div>
+        </div>
+
+        <div class="tile t-log" data-reveal style="--d:240ms">
+          <div class="kicker">Physics</div>
+          <h3>松手才停</h3>
+          <p>拖动改成惯性滑行：甩一下会继续往前滑，再吸附到最近的一张。正中的封面单独按住不会误触发播放。</p>
+          <div class="ver">牌堆手势</div>
+        </div>
+      </div>
+
+      <div class="notice" data-reveal style="--d:320ms">
+        逐条改动见 <a href="https://github.com/906351854/flow-music/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0 Release</a>，源码可查。
+      </div>
     </div>
   </section>
 
