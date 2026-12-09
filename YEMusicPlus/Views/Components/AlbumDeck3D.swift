@@ -38,6 +38,9 @@ struct AlbumDeck3D: View {
     let metrics: DeckMetrics
     /// 正中那张是否被按住（按下时沉一点）。
     var pressed: Bool = false
+    /// 调试期的整体位姿（轴向 / 间距 / 距离）。默认值等于「原样」，
+    /// 所以正式使用时不传它，行为与调参功能引入前一致。
+    var tuning: DeckTuningValues = .identity
 
     @StateObject private var model = DeckSceneModel()
 
@@ -49,7 +52,8 @@ struct AlbumDeck3D: View {
                 tracks: tracks,
                 progress: progress,
                 metrics: metrics,
-                pressed: pressed
+                pressed: pressed,
+                tuning: tuning
             )
         }
     }
@@ -375,10 +379,33 @@ final class DeckSceneModel: ObservableObject {
         tracks: [Track],
         progress: CGFloat,
         metrics: DeckMetrics,
-        pressed: Bool
+        pressed: Bool,
+        tuning: DeckTuningValues = .identity
     ) {
         syncGeometry(metrics: metrics)
         guard let mesh, let root else { return }
+
+        // —— 整摞牌的整体位姿（调参用）——
+        //
+        // 三个轴都绕**世界原点**转，而原点就是正中那张卡的中心，
+        // 所以看起来是「整摞牌绕中央倾倒」，不是绕屏幕角转 —— 左滑歌词要的
+        // 那种「把牌堆往左侧掀过去」正是这个动作。
+        // 平移直接给屏幕点（RealityKit 单位在这里等于 1pt，见 cameraDistance）。
+        // 值为默认时下面三行退化成单位变换，不影响正常渲染。
+        let qRoll = simd_quatf(angle: Float(tuning.rotZ) * .pi / 180, axis: [0, 0, 1])
+        let qYaw = simd_quatf(angle: Float(tuning.rotY) * .pi / 180, axis: [0, 1, 0])
+        let qPitch = simd_quatf(angle: Float(tuning.rotX) * .pi / 180, axis: [1, 0, 0])
+        root.transform = Transform(
+            scale: .one,
+            rotation: qRoll * qYaw * qPitch,
+            translation: [Float(tuning.offsetX), -Float(tuning.offsetY), 0]
+        )
+
+        // 相机距离倍率：改的是观察点远近，透视强度跟着变。
+        // 网格与条带表是按基准距离反解的，这里只挪相机，不改那两张表 ——
+        // 调参阶段要的是「看得见变化」，不是重新解一遍几何。
+        let camDistance = distance * Float(tuning.distance)
+        camera?.position = [0, 0, camDistance]
 
         let center = Int(progress.rounded())
         // 窗口按「铺满屏幕」算，而不是写死 9 张 —— 牌堆要一路顶到屏幕上下边缘。
@@ -418,25 +445,27 @@ final class DeckSceneModel: ObservableObject {
 
             // —— 位姿 ——
             let z = depth(at: d)
-            let f = distance / (distance - z)
+            let f = camDistance / (camDistance - z)
             let isCenter = abs(d) < 0.5
 
             // 屏幕坐标 → 世界坐标。y 轴反向（SwiftUI 向下为正，RealityKit 向上为正）。
             // 按下时整张往下沉 3pt：`pressed` 只在正中那张为真，
             // 这个位移配上缩小的 4.5%，就是「按下去一点、松手弹回来」。
-            let screenY = metrics.centerY + travel(at: d)
+            // 间距倍率只作用于牌堆内部的间隔，不影响正中那张的位置 ——
+            // 乘的是 `travel`（相对正中一张的位移），所以正中的卡始终钉在 centerY。
+            let screenY = metrics.centerY + travel(at: d) * CGFloat(tuning.spacing)
                 + (pressed && isCenter ? 3 : 0)
             let worldY = -Float(screenY - metrics.height / 2) / f
 
             // 实体缩放 = 目标屏幕缩放 / 透视系数 —— 深度带来的缩小被抵消。
             let target = DeckPose.scale(d) * (pressed && isCenter ? 0.955 : 1)
-            let entityScale = Float(target) / f
+            let entityScale = Float(target) / f * Float(tuning.scale)
 
             // 朝向：先偏航（露出侧脊），再按牌堆倾角绕 X 轴倒。
             // 倾角取负号：SwiftUI 的「正值 = 下沿朝观察者」对应 RealityKit 的负角。
             let qYaw = simd_quatf(angle: Self.yaw * .pi / 180, axis: [0, 1, 0])
             let qTilt = simd_quatf(
-                angle: -Float(DeckPose.tilt(d)) * .pi / 180, axis: [1, 0, 0]
+                angle: -Float(DeckPose.tilt(d) * tuning.tiltGain) * .pi / 180, axis: [1, 0, 0]
             )
 
             box.entity.transform = Transform(

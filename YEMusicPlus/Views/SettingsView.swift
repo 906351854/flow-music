@@ -8,6 +8,8 @@ struct SettingsView: View {
 
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var cache = AudioCacheStore.shared
+    /// 封面流调参（仅调试构建可见）。
+    @ObservedObject private var tuning = DeckTuning.shared
 
     @AppStorage(AudioCacheStore.Key.enabled) private var cacheEnabled = true
     @AppStorage(AudioCacheStore.Key.capMB) private var capMB = 512
@@ -29,6 +31,9 @@ struct SettingsView: View {
                     cacheCard
                     playbackCard
                     sourceCard
+                    #if DEBUG
+                    tuningCard
+                    #endif
                     aboutCard
                 }
                 .padding(.horizontal, 16)
@@ -245,6 +250,33 @@ struct SettingsView: View {
             }
         }
     }
+
+    #if DEBUG
+    // MARK: - 调试
+
+    /// 封面流调参开关。只在调试构建里出现 —— 发布包不编译这一段。
+    private var tuningCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "调试", subtitle: "封面流实时调参")
+
+            Toggle(isOn: $tuning.isPanelVisible) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("打开调参面板")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.white)
+                    Text("回到首页后底部出现面板，右上角的滑杆按钮也能开关。参数会记住，重启不丢。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(Theme.accent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+    #endif
 
     // MARK: - 关于
 
