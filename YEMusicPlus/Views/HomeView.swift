@@ -188,7 +188,7 @@ struct HomeView: View {
         // 参数全为默认值时不显示；歌词态也不显示 —— 那时牌堆用的是固定姿态，
         // 贴片上的调参值会误导。
         .overlay(alignment: .top) {
-            if !tuning.isPanelVisible, tuning.showBadge,
+            if tuning.wasOpened, !tuning.isPanelVisible, tuning.showBadge,
                lyricBlend < 0.05, !tuning.snapshot.isIdentity {
                 DeckTuningBadge(values: tuning.snapshot)
                     .padding(.top, 50)

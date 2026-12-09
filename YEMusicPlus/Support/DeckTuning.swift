@@ -86,7 +86,13 @@ final class DeckTuning: ObservableObject {
     static let shared = DeckTuning()
 
     /// 面板是否展开。不持久化 —— 每次冷启动都从收起态开始。
-    @Published var isPanelVisible: Bool = false
+    @Published var isPanelVisible: Bool = false {
+        didSet { if isPanelVisible { wasOpened = true } }
+    }
+
+    /// 本次运行里打开过面板。数值贴片只在「调过参」之后才出现 ——
+    /// 否则上次调参留下的残留值会让普通启动也挂一条贴片。
+    @Published var wasOpened: Bool = false
 
     /// 收起面板后是否在屏幕顶部留一条数值贴片（专为截图）。
     @Published var showBadge: Bool = true
@@ -211,6 +217,8 @@ final class DeckTuning: ObservableObject {
         // 启动参数：`-deckTuning 1` 直接把面板打开，省得每次点。
         if UserDefaults.standard.string(forKey: "deckTuning") == "1" {
             isPanelVisible = true
+            // init 里赋值不触发 didSet，这里手动置上。
+            wasOpened = true
         }
     }
 
