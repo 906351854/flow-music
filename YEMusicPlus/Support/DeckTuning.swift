@@ -88,17 +88,30 @@ final class DeckTuning: ObservableObject {
     /// 面板是否展开。不持久化 —— 每次冷启动都从收起态开始。
     @Published var isPanelVisible: Bool = false
 
+    /// 首页右上角那个调参按钮是否外显。**默认关闭**，由设置页的开关控制，
+    /// 且落 UserDefaults —— 平时首页右上角只有搜索，不挂调试入口。
+    @Published var buttonVisible: Bool = false
+
     /// 本次运行里打开过面板。数值贴片只在「调过参」之后才出现 ——
     /// 否则上次调参留下的残留值会让普通启动也挂一条贴片。
     @Published var wasOpened: Bool = false
 
-    /// 开关面板。所有入口（工具栏按钮 / 设置页开关 / 启动参数）都走这里，
+    /// 开关面板。所有入口（工具栏按钮 / 启动参数）都走这里，
     /// 别直接改 `isPanelVisible` —— 之前用 `didSet` 联动 `wasOpened`，
     /// 在 `@Published` 里做副作用会让设置页那个 Toggle 的状态更新不落地。
     func setPanel(_ visible: Bool) {
         guard isPanelVisible != visible else { return }
         isPanelVisible = visible
         if visible { wasOpened = true }
+    }
+
+    /// 设置页：控制右上角调参按钮是否外显。关掉时顺手收起面板，
+    /// 否则面板还开着、按钮却没了，只能靠面板里的「收起」。
+    func setButtonVisible(_ visible: Bool) {
+        guard buttonVisible != visible else { return }
+        buttonVisible = visible
+        defaults.set(visible, forKey: Self.prefix + "buttonVisible")
+        if !visible { setPanel(false) }
     }
 
     /// 收起面板后是否在屏幕顶部留一条数值贴片（专为截图）。
@@ -221,10 +234,15 @@ final class DeckTuning: ObservableObject {
         offsetY = Self.read(defaults, "offsetY", 0)
         tiltGain = Self.read(defaults, "tiltGain", 1)
 
+        // 按钮外显是持久的，默认关（没存过就 false）。
+        buttonVisible = defaults.bool(forKey: Self.prefix + "buttonVisible")
+
         // 启动参数：`-deckTuning 1` 直接把面板打开，省得每次点。
+        // 顺带把按钮也放出来，保持一致。
         if UserDefaults.standard.string(forKey: "deckTuning") == "1" {
+            buttonVisible = true
             isPanelVisible = true
-            // init 里赋值不触发 didSet，这里手动置上。
+            // init 里赋值不触发 didSet / 也走不到 setPanel，这里手动置上。
             wasOpened = true
         }
     }

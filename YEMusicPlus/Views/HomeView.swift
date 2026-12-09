@@ -163,10 +163,12 @@ struct HomeView: View {
                                     .combined(with: .opacity))
                         }
                         #if DEBUG
-                        // 封面流调参入口。只在调试构建里出现 —— 发布包里没有这个按钮，
-                        // 参数也恒为默认值。设置页同款开关见 SettingsView。
-                        ToolbarItem(placement: .topBarTrailing) {
-                            tuningButton
+                        // 调参入口：**默认不显示**，设置 → 调试 →「显示调参按钮」
+                        // 打开之后才挂到右上角；发布包里整段都不编译。
+                        if tuning.buttonVisible {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                tuningButton
+                            }
                         }
                         #endif
                     }

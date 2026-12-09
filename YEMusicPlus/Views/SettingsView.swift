@@ -260,14 +260,14 @@ struct SettingsView: View {
             SectionHeader(title: "调试", subtitle: "封面流实时调参")
 
             Toggle(isOn: Binding(
-                get: { tuning.isPanelVisible },
-                set: { tuning.setPanel($0) }
+                get: { tuning.buttonVisible },
+                set: { tuning.setButtonVisible($0) }
             )) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("打开调参面板")
+                    Text("显示调参按钮")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(.white)
-                    Text("打开后会自动收起本页，回到首页底部的调参面板。右上角的滑杆按钮也能开关。")
+                    Text("打开后首页右上角出现一个滑杆按钮，点它展开调参面板。默认关闭，平时不占位置。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -275,11 +275,10 @@ struct SettingsView: View {
             }
             .tint(Theme.accent)
 
-            // 状态直读 `DeckTuning`，开关有没有真正落地一眼能看出来，
-            // 不用靠「回首页找面板」来判断。
-            Text(tuning.isPanelVisible ? "当前：已展开" : "当前：已收起")
+            // 状态直读 `DeckTuning`：按钮到底放没放出来，这一行就能看出来。
+            Text(tuning.buttonVisible ? "当前：按钮已显示" : "当前：按钮已隐藏")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(tuning.isPanelVisible ? Theme.accent : Theme.tertiaryText)
+                .foregroundStyle(tuning.buttonVisible ? Theme.accent : Theme.tertiaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
