@@ -259,18 +259,27 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "调试", subtitle: "封面流实时调参")
 
-            Toggle(isOn: $tuning.isPanelVisible) {
+            Toggle(isOn: Binding(
+                get: { tuning.isPanelVisible },
+                set: { tuning.setPanel($0) }
+            )) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("打开调参面板")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(.white)
-                    Text("回到首页后底部出现面板，右上角的滑杆按钮也能开关。参数会记住，重启不丢。")
+                    Text("打开后会自动收起本页，回到首页底部的调参面板。右上角的滑杆按钮也能开关。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .tint(Theme.accent)
+
+            // 状态直读 `DeckTuning`，开关有没有真正落地一眼能看出来，
+            // 不用靠「回首页找面板」来判断。
+            Text(tuning.isPanelVisible ? "当前：已展开" : "当前：已收起")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(tuning.isPanelVisible ? Theme.accent : Theme.tertiaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)

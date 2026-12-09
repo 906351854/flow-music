@@ -254,7 +254,7 @@ struct HomeView: View {
     /// 只存在于调试构建 —— 发布包里连这个入口都不编译。
     private var tuningButton: some View {
         Button {
-            withAnimation(.snappy(duration: 0.26)) { tuning.isPanelVisible.toggle() }
+            withAnimation(.snappy(duration: 0.26)) { tuning.setPanel(!tuning.isPanelVisible) }
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 13.5, weight: .semibold))
@@ -550,30 +550,18 @@ struct HomeView: View {
             lines: lyricLines,
             isLoading: lyricLoading,
             currentTime: player.currentTime,
-            onSeek: { player.seek(to: $0) }
+            onSeek: { player.seek(to: $0) },
+            // 不要遮罩：首页的歌词不做上下淡出，文字直接浮在流光上。
+            fadeEdges: false,
+            // 没有底板托着，逐行衰减会让下半屏几乎看不见 —— 统一亮度。
+            flatDimming: true
         )
         // 右边 3/4 是歌词的地盘；高度收一档，上下各留一点呼吸。
         .frame(width: w * 0.72, height: h * 0.68)
-        .background {
-            // 贴着右边缘滑入的抽屉：左侧两个角圆掉，右侧齐边。
-            UnevenRoundedRectangle(
-                topLeadingRadius: 30,
-                bottomLeadingRadius: 30,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 0
-            )
-            .fill(.ultraThinMaterial)
-            .overlay {
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 30,
-                    bottomLeadingRadius: 30,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 0
-                )
-                .strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
-            }
-        }
-        // 贴右：外层撑满，内容按 trailing 对齐，抽屉就贴在屏幕右边。
+        // 没有面板、没有底板：可读性靠文字自己的投影 —— 和首页信息区同一个做法。
+        .shadow(color: .black.opacity(0.62), radius: 10, y: 2)
+        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+        // 贴右：外层撑满，内容按 trailing 对齐。
         .frame(width: w, height: h, alignment: .trailing)
         // 歌词区自己的右滑收起。舞台上的那个手势够不到这里 ——
         // 歌词面板盖在舞台上，触摸先落在 ScrollView 上，所以要在这一层再挂一次。

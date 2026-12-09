@@ -86,13 +86,20 @@ final class DeckTuning: ObservableObject {
     static let shared = DeckTuning()
 
     /// 面板是否展开。不持久化 —— 每次冷启动都从收起态开始。
-    @Published var isPanelVisible: Bool = false {
-        didSet { if isPanelVisible { wasOpened = true } }
-    }
+    @Published var isPanelVisible: Bool = false
 
     /// 本次运行里打开过面板。数值贴片只在「调过参」之后才出现 ——
     /// 否则上次调参留下的残留值会让普通启动也挂一条贴片。
     @Published var wasOpened: Bool = false
+
+    /// 开关面板。所有入口（工具栏按钮 / 设置页开关 / 启动参数）都走这里，
+    /// 别直接改 `isPanelVisible` —— 之前用 `didSet` 联动 `wasOpened`，
+    /// 在 `@Published` 里做副作用会让设置页那个 Toggle 的状态更新不落地。
+    func setPanel(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+        if visible { wasOpened = true }
+    }
 
     /// 收起面板后是否在屏幕顶部留一条数值贴片（专为截图）。
     @Published var showBadge: Bool = true

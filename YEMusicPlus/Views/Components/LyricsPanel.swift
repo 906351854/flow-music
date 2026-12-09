@@ -12,6 +12,15 @@ struct LyricsPanel: View {
     let currentTime: Double
     let onSeek: (Double) -> Void
 
+    /// 上下渐隐（羽化 mask）。正在播放页需要它把文字溶进雾里；
+    /// 首页歌词态不要 —— zed 明确要求「歌词不要遮罩」，文字直接浮在流光上，
+    /// 靠投影保证可读性。
+    var fadeEdges: Bool = true
+
+    /// 非当前行是否统一亮度。默认按距离衰减（正在播放页的「越远越淡」）；
+    /// 首页没有底板托着，衰减下去的下半屏几乎看不见，所以压平成同一个亮度。
+    var flatDimming: Bool = false
+
     /// 当前该高亮的行：最后一条 `time <= 当前播放时间` 的歌词。
     private var activeIndex: Int? {
         var result: Int?
@@ -42,18 +51,23 @@ struct LyricsPanel: View {
         // 歌词文字自己的上下渐隐 —— 只 mask 文字（mask 不会伤到文字），
         // 和背景玻璃那团椭圆羽化接在一起：文字是溶进雾里去的。
         // 注意千万别把这层 mask 套到玻璃上，Material/玻璃被 mask 一拍平就废。
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .black, location: 0.18),
-                    .init(color: .black, location: 0.82),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
+        // `fadeEdges == false` 时不套任何遮罩，文字原样显示（首页歌词态）。
+        .mask {
+            if fadeEdges {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.18),
+                        .init(color: .black, location: 0.82),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            } else {
+                Color.black
+            }
+        }
     }
 
     private var scrollView: some View {
@@ -91,7 +105,7 @@ struct LyricsPanel: View {
         let falloff = pow(0.90, CGFloat(min(distance, 5)))
         let dimness: Double = isActive
             ? 1.0
-            : max(0.16, 0.46 - Double(distance) * 0.09)
+            : (flatDimming ? 0.52 : max(0.16, 0.46 - Double(distance) * 0.09))
         let text = line.text.isEmpty ? "♪" : line.text
 
         return Text(text)

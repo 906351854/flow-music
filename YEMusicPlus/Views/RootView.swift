@@ -8,6 +8,8 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var likes = LikeService.shared
+    /// 调参面板状态：从设置页打开时要把资料库收掉（Debug 用）。
+    @ObservedObject private var tuning = DeckTuning.shared
 
     @State private var showNowPlaying = false
     @State private var showProfile = false
@@ -34,6 +36,13 @@ struct RootView: View {
                     .offset(y: 3)
             }
             .animation(.smooth(duration: 0.28), value: player.current?.id)
+            // 从设置页把调参面板打开时，顺手把资料库 sheet 收掉 ——
+            // 否则面板在 sheet 后面，看起来就像「开关没作用」。
+            .onChange(of: tuning.isPanelVisible) { _, visible in
+                #if DEBUG
+                if visible { showProfile = false }
+                #endif
+            }
             // 正在播放页和「选择歌单」同款弹出样式：sheet + 拖拽指示条。
             .sheet(isPresented: $showNowPlaying) {
                 NowPlayingView()
