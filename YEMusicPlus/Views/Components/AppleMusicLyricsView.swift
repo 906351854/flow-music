@@ -1,5 +1,41 @@
 import SwiftUI
 
+/// 歌词排版对齐方式。String RawRepresentable，可直接存进 `@AppStorage`。
+enum LyricsAlignment: String {
+    case leading
+    case center
+
+    var horizontal: HorizontalAlignment {
+        switch self {
+        case .leading: return .leading
+        case .center: return .center
+        }
+    }
+
+    /// frame / mask 的 alignment 参数要完整 Alignment（含 vertical）。
+    var frameAlignment: Alignment {
+        switch self {
+        case .leading: return .leading
+        case .center: return .center
+        }
+    }
+
+    var text: TextAlignment {
+        switch self {
+        case .leading: return .leading
+        case .center: return .center
+        }
+    }
+
+    /// 缩放锚点：必须和排版对齐一致，否则当前行放大时会偏离基准线。
+    var anchor: UnitPoint {
+        switch self {
+        case .leading: return .leading
+        case .center: return .center
+        }
+    }
+}
+
 /// Apple Music 风格的滚动歌词。
 ///
 /// ## 参考了什么（代码全部自己写）
@@ -28,6 +64,20 @@ struct AppleMusicLyricsView: View {
     var accent: Color = .white
     /// 上下渐隐。正在播放页需要它把文字溶进雾里；首页歌词态不套（zed 要求不要遮罩）。
     var fadeEdges: Bool = false
+
+    /// 排版对齐。设置页可切；两个页面共享同一个 AppStorage key，改一处两处都变。
+    @AppStorage("lyrics.alignment") private var alignmentRaw: String = LyricsAlignment.leading.rawValue
+
+    /// 验证用启动参数 `-lyricsAlign center`，调试构建才认。
+    private var alignment: LyricsAlignment {
+        #if DEBUG
+        if let override = UserDefaults.standard.string(forKey: "lyricsAlign"),
+           let value = LyricsAlignment(rawValue: override) {
+            return value
+        }
+        #endif
+        return LyricsAlignment(rawValue: alignmentRaw) ?? .leading
+    }
 
     /// 用户一上手滚动就停止跟随，停手 2.5s 后回到当前行 —— Apple Music 的行为。
     @State private var following = true
@@ -77,7 +127,7 @@ struct AppleMusicLyricsView: View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 // 左右上下留白：首尾行也能滚到正中，最后一行不会被裁在屏幕边上。
-                LazyVStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: alignment.horizontal, spacing: 24) {
                     ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                         row(line: line, index: index)
                             .id(line.id)
@@ -152,22 +202,22 @@ struct AppleMusicLyricsView: View {
         return Text(text)
             .font(.system(size: 24, weight: .bold))
             .lineLimit(3)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(alignment.text)
             .foregroundStyle(.white.opacity(unsung))
             // 先占满整行宽度，overlay 才能和底层用同一个排版宽度 ——
             // 否则两层各自按理想宽度换行，字会错位。
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
             .overlay {
                 if active {
                     Text(text)
                         .font(.system(size: 24, weight: .bold))
                         .lineLimit(3)
-                        .multilineTextAlignment(.leading)
+                        .multilineTextAlignment(alignment.text)
                         .foregroundStyle(accent)
-                        // 关键：这层也要占满整行宽度并按 leading 对齐，
-                        // 否则它按理想宽度居中，和底层错开半个字，看起来像重影。
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .mask(alignment: .leading) {
+                        // 关键：这层也要占满整行宽度并与底层同对齐，
+                        // 否则它按理想宽度排版，和底层错开半个字，看起来像重影。
+                        .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
+                        .mask(alignment: alignment.frameAlignment) {
                             GeometryReader { geo in
                                 Rectangle()
                                     .frame(width: geo.size.width * progress)
@@ -179,7 +229,7 @@ struct AppleMusicLyricsView: View {
                 }
             }
             // scale 放在 overlay 之后，底层和高亮层一起缩放，不会错开。
-            .scaleEffect(scale, anchor: .leading)
+            .scaleEffect(scale, anchor: alignment.anchor)
             .blur(radius: blur)
             // 可读性靠文字自己的投影（不套在整块歌词外框上 —— 那会在顶部
             // 导航栏玻璃下面切出一块硬边矩形）。

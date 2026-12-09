@@ -13,6 +13,8 @@ struct SettingsView: View {
 
     @AppStorage(AudioCacheStore.Key.enabled) private var cacheEnabled = true
     @AppStorage(AudioCacheStore.Key.capMB) private var capMB = 512
+    /// 歌词排版对齐，和 AppleMusicLyricsView 共享同一个 key。
+    @AppStorage("lyrics.alignment") private var lyricsAlignment = LyricsAlignment.leading.rawValue
 
     @State private var confirmClear = false
 
@@ -30,6 +32,7 @@ struct SettingsView: View {
                 VStack(spacing: 16) {
                     cacheCard
                     playbackCard
+                    lyricsCard
                     sourceCard
                     #if DEBUG
                     tuningCard
@@ -176,6 +179,34 @@ struct SettingsView: View {
             }
 
             Text("没有对应音源时自动往下降档，不会直接报错。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.tertiaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    // MARK: - 歌词
+
+    private var lyricsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "歌词", subtitle: "左滑出的歌词页排版")
+
+            HStack {
+                Text("对齐方式")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer(minLength: 12)
+                Picker("歌词对齐", selection: $lyricsAlignment) {
+                    Text("左对齐").tag(LyricsAlignment.leading.rawValue)
+                    Text("居中").tag(LyricsAlignment.center.rawValue)
+                }
+                .pickerStyle(.menu)
+                .tint(Theme.accent)
+            }
+
+            Text("当前行放大、逐字扫亮的锚点会跟随对齐方式一起变。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.tertiaryText)
         }
