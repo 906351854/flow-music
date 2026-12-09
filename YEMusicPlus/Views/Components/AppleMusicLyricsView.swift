@@ -36,6 +36,42 @@ enum LyricsAlignment: String {
     }
 }
 
+/// 逐字扫亮的遮罩。
+///
+/// 一句歌词可能自动换行成 N 排。如果直接用一整块矩形按 `总宽 × progress`
+/// 去遮，N 排会同时亮同一个百分比 —— 这是错的。正确做法是先把进度换算成
+/// 「已经扫过几排」：第 i 排的填充宽度 = clamp(progress × N - i, 0, 1)，
+/// 于是第一排填满之后第二排才开始亮。
+private struct KaraokeFill: Shape {
+    var progress: CGFloat
+    var lines: Int
+
+    /// 只有 progress 参与逐帧插值；lines 变化（换行数变了）时直接跳，不要动画。
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        guard lines > 0, rect.width > 0, rect.height > 0 else { return Path() }
+        var path = Path()
+        let scanned = min(max(progress, 0), 1) * CGFloat(lines)
+        let rowHeight = rect.height / CGFloat(lines)
+        for i in 0..<lines {
+            let fill = min(max(scanned - CGFloat(i), 0), 1)
+            if fill > 0 {
+                path.addRect(CGRect(
+                    x: rect.minX,
+                    y: rect.minY + CGFloat(i) * rowHeight,
+                    width: rect.width * fill,
+                    height: rowHeight
+                ))
+            }
+        }
+        return path
+    }
+}
+
 /// Apple Music 风格的滚动歌词。
 ///
 /// ## 参考了什么（代码全部自己写）
@@ -219,8 +255,13 @@ struct AppleMusicLyricsView: View {
                         .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
                         .mask(alignment: alignment.frameAlignment) {
                             GeometryReader { geo in
-                                Rectangle()
-                                    .frame(width: geo.size.width * progress)
+                                // 排数 = 实际渲染高度 / 单行行高。用 UIFont 的真实行高
+                                // 而不是字号 × 系数，避免行距算错导致排数判少。
+                                let lineHeight = UIFont.systemFont(
+                                    ofSize: 24, weight: .bold
+                                ).lineHeight
+                                let rows = max(1, Int((geo.size.height / lineHeight).rounded()))
+                                KaraokeFill(progress: progress, lines: rows)
                                     // 扫亮单独走线性：播放器 0.4s 才报一次时间，
                                     // 动画挂在这里而不是整行，切行时不会和 spring 抢属性。
                                     .animation(.linear(duration: 0.42), value: progress)

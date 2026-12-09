@@ -771,6 +771,13 @@ struct HomeView: View {
     private func enterLyrics() {
         guard !lyricsMode else { return }
         lyricsMode = true
+        // 关键：掀开歌词这一笔是水平滑动，`deckDrag`（simultaneousGesture）会同时
+        // 收到它，把水平抖动当成竖直位移写进 `drag`。若这一笔最后没走
+        // `endVerticalDrag`，`drag` 就残留非零 —— `followPlayer` 的 `drag == 0`
+        // 守卫会从此永久失败，表现为「进过歌词后再也不跟随切歌」。进歌词时清干净。
+        drag = 0
+        tickSlot = nil
+        dragInLyricsArea = false
         // **非线性**开合：spring 有加速段和轻微过冲，末端还会轻轻「坐住」；
         // easeInOut 是匀速收敛，掀开一叠唱片该有的惯性和重量就没了。
         withAnimation(.spring(response: 0.62, dampingFraction: 0.82)) {
@@ -782,6 +789,11 @@ struct HomeView: View {
 
     private func exitLyrics() {
         guard lyricsMode else { return }
+        // 同 enterLyrics：右滑收回也是水平一笔，deckDrag 可能写过 drag。清掉，
+        // 免得回到正常态后 followPlayer 的 drag == 0 守卫仍然失败。
+        drag = 0
+        tickSlot = nil
+        dragInLyricsArea = false
         withAnimation(.spring(response: 0.55, dampingFraction: 0.9)) {
             lyricBlend = 0
         }
@@ -845,6 +857,18 @@ struct HomeView: View {
         DragGesture(minimumDistance: 6)
             .onChanged { value in
                 guard !tracks.isEmpty else { return }
+
+                // 这是水平的一笔（掀歌词 / 收歌词）：lyricsSwipe 和本手势是
+                // simultaneous，两边都会收到。这里必须同样放行，不能用竖直位移
+                // 去写 drag —— 否则水平滑动的手抖会留下非零 drag，而 followPlayer
+                // 的 `drag == 0` 守卫会从此挡住切歌跟随。
+                let dx = abs(value.translation.width)
+                let dy = abs(value.translation.height)
+                if dx > 26, dx > dy * 1.5 {
+                    dragInLyricsArea = true
+                    drag = 0
+                    return
+                }
 
                 // 歌词模式下牌堆只占左边 1/4：右边 3/4 的上下拖动属于歌词滚动，
                 // 不能被牌堆截走。用**起手位置**判断，滑到一半越过中线也不会突然接管。
@@ -986,9 +1010,18 @@ struct HomeView: View {
     }
 
     private func followPlayer(_ id: Int?) {
-        guard let id, drag == 0,
+        guard let id,
               let pos = tracks.firstIndex(where: { $0.id == id }),
               pos != index else { return }
+        // 以前这里有 `drag == 0` 守卫：手指在拖牌时不让切歌抢走画面。
+        // 但进/出歌词那笔水平手势和 deckDrag 并存，可能留下非零 drag —— 守卫
+        // 一旦挡住就再也不会重试，表现就是「进过歌词后切歌封面永远不跟随」。
+        // 改成主动修复：切歌是明确意图，有残留就先归零，再跟随。
+        if drag != 0 {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) { drag = 0 }
+        }
         liveSlot = pos
         index = pos
         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
