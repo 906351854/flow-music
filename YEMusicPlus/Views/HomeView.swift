@@ -538,6 +538,11 @@ struct HomeView: View {
                 let w = geo.size.width
                 let h = geo.size.height
                 lyricsPanel(width: w, height: h)
+                    // 顶部工具栏那一条不参与命中测试：歌词层是整屏 overlay，
+                    // 不裁掉的话「每日推荐」和搜索按钮的点击全被它吃掉。
+                    // contentShape 只改命中区域、不改渲染，所以不会像挪层级那样
+                    // 把玻璃取样区暴露出来（顶部硬边矩形）。
+                    .contentShape(TopCutShape(top: geo.safeAreaInsets.top + 44))
                     .offset(x: (1 - lyricBlend) * (w + 60))
                     .opacity(Double(min(max(lyricBlend * 1.4, 0), 1)))
             }
@@ -1129,6 +1134,18 @@ struct HomeView: View {
 /// 为什么不用 `Menu`：系统会给 label 外面再套一层按钮外观，实测这个胶囊
 /// 比头像 / 搜索高出一大截（53pt vs 45pt），换 `.borderlessButton` 也压不干净。
 /// 改成普通 `Button` + 自己画下拉层，尺寸和动画才完全可控。
+/// 歌词层的命中区域：把顶部那一条切掉，让点击穿透到导航栏按钮。
+/// 只影响 hit testing，不影响渲染 —— 歌词仍铺满全屏。
+private struct TopCutShape: Shape {
+    var top: CGFloat
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(
+            x: rect.minX, y: rect.minY + top,
+            width: rect.width, height: max(0, rect.height - top)
+        ))
+    }
+}
+
 private struct SourceMenuButton: View, Equatable {
     let sources: [HomeSource]
     let current: HomeSource

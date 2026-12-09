@@ -144,11 +144,13 @@ struct AppleMusicLyricsView: View {
         let blur: CGFloat = active ? 0 : min(CGFloat(distance) * 1.5, 6)
         // 压暗：当前行未唱部分也不能太暗，否则刚切行时整行像「没唱」。
         let unsung: Double = active ? 0.42 : max(0.26, 0.58 - Double(distance) * 0.07)
-        let size: CGFloat = active ? 24 : 19
-        let weight: Font.Weight = active ? .bold : .semibold
+        // 字号不能直接做动画（Font 不可插值），改成固定 24pt + scaleEffect ——
+        // scale 是 CGFloat，能被 spring 逐帧插值，切行时是「长出来」而不是跳一下。
+        // 锚点放 leading：往右收，不会把整行推离左对齐基准。
+        let scale: CGFloat = active ? 1.0 : 19.0 / 24.0
 
         return Text(text)
-            .font(.system(size: size, weight: weight))
+            .font(.system(size: 24, weight: .bold))
             .lineLimit(3)
             .multilineTextAlignment(.leading)
             .foregroundStyle(.white.opacity(unsung))
@@ -158,7 +160,7 @@ struct AppleMusicLyricsView: View {
             .overlay {
                 if active {
                     Text(text)
-                        .font(.system(size: size, weight: weight))
+                        .font(.system(size: 24, weight: .bold))
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
                         .foregroundStyle(accent)
@@ -169,10 +171,15 @@ struct AppleMusicLyricsView: View {
                             GeometryReader { geo in
                                 Rectangle()
                                     .frame(width: geo.size.width * progress)
+                                    // 扫亮单独走线性：播放器 0.4s 才报一次时间，
+                                    // 动画挂在这里而不是整行，切行时不会和 spring 抢属性。
+                                    .animation(.linear(duration: 0.42), value: progress)
                             }
                         }
                 }
             }
+            // scale 放在 overlay 之后，底层和高亮层一起缩放，不会错开。
+            .scaleEffect(scale, anchor: .leading)
             .blur(radius: blur)
             // 可读性靠文字自己的投影（不套在整块歌词外框上 —— 那会在顶部
             // 导航栏玻璃下面切出一块硬边矩形）。
@@ -182,9 +189,8 @@ struct AppleMusicLyricsView: View {
             .shadow(color: active ? accent.opacity(0.30) : .clear, radius: 18)
             .contentShape(Rectangle())
             .onTapGesture { onSeek(line.time) }
-            .animation(.easeInOut(duration: 0.30), value: activeIndex)
-            // 播放器 0.4s 才报一次时间，扫亮用同时长的线性动画补齐，
-            // 看起来是连续推进，不是每 0.4 秒跳一格。
-            .animation(.linear(duration: 0.42), value: progress)
+            // 切行：spring 的非线性收敛让新行「弹」出来、旧行收回去，
+            // 缩放 / 虚化 / 亮度 / 辉光都被它一并插值。
+            .animation(.spring(response: 0.52, dampingFraction: 0.78), value: activeIndex)
     }
 }
