@@ -436,11 +436,16 @@ struct NowPlayingView: View {
             .padding(.horizontal, Self.pageInset)
             .padding(.top, Self.smallTop)
 
-            LyricsPanel(lines: lyricLines,
-                        isLoading: lyricLoading,
-                        currentTime: player.currentTime) { time in
-                player.seek(to: time)
-            }
+            // 正在播放页用同一个歌词组件：这页背景是雾面，
+            // 所以要 fadeEdges 把文字上下溶掉（首页歌词态不套遮罩）。
+            AppleMusicLyricsView(
+                lines: lyricLines,
+                isLoading: lyricLoading,
+                currentTime: player.currentTime,
+                onSeek: { player.seek(to: $0) },
+                accent: Theme.accent,
+                fadeEdges: true
+            )
             .frame(width: min(w - 48, 460), height: panelHeight)
             .padding(.top, panelTop)
         }

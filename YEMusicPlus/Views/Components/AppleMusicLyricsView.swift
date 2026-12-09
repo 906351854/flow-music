@@ -1,0 +1,190 @@
+import SwiftUI
+
+/// Apple Music 风格的滚动歌词。
+///
+/// ## 参考了什么（代码全部自己写）
+/// 找了三份开源实现，最终只借了「观感参数」，没有复制代码：
+/// - **LyricFever**（MIT，644★）：非当前行按距离做景深模糊
+///   `min(distance × 1.5, 6)`；切行时给一个级联延迟 `min(distance × 0.05, 0.3)`，
+///   所以换行是一圈一圈荡开的，不是整屏同时变。
+/// - **AMLL / MelismaKit**（AGPL-3.0）：逐字扫亮、非焦点行景深模糊、
+///   手动滚动时解除跟随、停手后回弹。**只借鉴交互，未复制代码** ——
+///   AGPL 与本项目的 MIT 许可不兼容，照搬会把整个包传染成 AGPL。
+/// - **Apple Music 本体**：左对齐、当前行加粗放大、已唱部分高亮、其余压暗虚化。
+///
+/// ## 逐字是怎么来的
+/// 我们的歌词是 LRC，只有**行级**时间戳，没有逐字时间。所以当前行的扫亮进度
+/// 按「行时长内线性插值」估算 —— AMLL 处理 LRC 时也是这个折中：
+/// 用下一行的开始时间当本行结束，唱到 60% 就填 60% 宽度。
+/// 有逐字数据（TTML/QRC）时换掉 `fillProgress` 一个函数即可。
+struct AppleMusicLyricsView: View {
+
+    let lines: [LyricLine]
+    let isLoading: Bool
+    let currentTime: Double
+    let onSeek: (Double) -> Void
+
+    /// 已唱部分的颜色。默认纯白（Apple Music 的做法）；传主题色就是「跟着封面走」。
+    var accent: Color = .white
+    /// 上下渐隐。正在播放页需要它把文字溶进雾里；首页歌词态不套（zed 要求不要遮罩）。
+    var fadeEdges: Bool = false
+
+    /// 用户一上手滚动就停止跟随，停手 2.5s 后回到当前行 —— Apple Music 的行为。
+    @State private var following = true
+    @State private var resumeTask: Task<Void, Never>?
+
+    /// 当前该高亮的行：最后一条 `time <= 当前时间` 的歌词。
+    /// 留 0.25s 提前量，避免人声已经出来、字还没亮的错位感。
+    private var activeIndex: Int? {
+        guard !lines.isEmpty else { return nil }
+        var result: Int?
+        for (index, line) in lines.enumerated() where line.time <= currentTime + 0.25 {
+            result = index
+        }
+        return result
+    }
+
+    /// 当前行的扫亮进度 0…1。用下一行的开始时间当本行结束。
+    private func fillProgress(at index: Int) -> Double {
+        guard lines.indices.contains(index) else { return 0 }
+        let start = lines[index].time
+        let end = index + 1 < lines.count ? lines[index + 1].time : start + 4
+        let span = max(end - start, 0.6)
+        return min(max((currentTime - start) / span, 0), 1)
+    }
+
+    var body: some View {
+        Group {
+            if isLoading && lines.isEmpty {
+                ProgressView()
+                    .controlSize(.regular)
+                    .tint(Theme.accent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if lines.isEmpty {
+                Text("暂无歌词")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                scrollView
+            }
+        }
+    }
+
+    // MARK: - 滚动
+
+    private var scrollView: some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                // 左右上下留白：首尾行也能滚到正中，最后一行不会被裁在屏幕边上。
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                        row(line: line, index: index)
+                            .id(line.id)
+                    }
+                }
+                .padding(.vertical, 150)
+                .padding(.horizontal, 2)
+            }
+            // 手指介入就停跟随 —— 否则用户想看后面几句，会被一秒拉回当前行。
+            .onScrollPhaseChange { _, newPhase in
+                guard newPhase == .interacting else { return }
+                following = false
+                resumeTask?.cancel()
+                resumeTask = Task {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    guard !Task.isCancelled else { return }
+                    following = true
+                    guard let id = activeIndex else { return }
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: activeIndex) { _, newValue in
+                guard following, let id = newValue else { return }
+                // 弹簧而不是 easeOut：换行像被「带」过去，停下时有一点回弹。
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
+            .onAppear {
+                guard let id = activeIndex else { return }
+                proxy.scrollTo(id, anchor: .center)
+            }
+        }
+        // 渐隐只裁在文字层上：Material / 玻璃被 mask 拍平会废（0.2.0 踩过）。
+        .mask {
+            if fadeEdges {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.16),
+                        .init(color: .black, location: 0.84),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            } else {
+                Color.black
+            }
+        }
+    }
+
+    // MARK: - 一行
+
+    private func row(line: LyricLine, index: Int) -> some View {
+        let active = index == activeIndex
+        let distance = activeIndex.map { abs(index - $0) } ?? 3
+        let text = line.text.isEmpty ? "♪" : line.text
+        let progress = active ? fillProgress(at: index) : 0
+
+        // 景深：相邻行只模糊 1.5pt，越远越糊，封顶 6pt（LyricFever 的取值）。
+        let blur: CGFloat = active ? 0 : min(CGFloat(distance) * 1.5, 6)
+        // 压暗：当前行未唱部分也不能太暗，否则刚切行时整行像「没唱」。
+        let unsung: Double = active ? 0.42 : max(0.26, 0.58 - Double(distance) * 0.07)
+        let size: CGFloat = active ? 24 : 19
+        let weight: Font.Weight = active ? .bold : .semibold
+
+        return Text(text)
+            .font(.system(size: size, weight: weight))
+            .lineLimit(3)
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(.white.opacity(unsung))
+            // 先占满整行宽度，overlay 才能和底层用同一个排版宽度 ——
+            // 否则两层各自按理想宽度换行，字会错位。
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                if active {
+                    Text(text)
+                        .font(.system(size: size, weight: weight))
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(accent)
+                        // 关键：这层也要占满整行宽度并按 leading 对齐，
+                        // 否则它按理想宽度居中，和底层错开半个字，看起来像重影。
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .mask(alignment: .leading) {
+                            GeometryReader { geo in
+                                Rectangle()
+                                    .frame(width: geo.size.width * progress)
+                            }
+                        }
+                }
+            }
+            .blur(radius: blur)
+            // 可读性靠文字自己的投影（不套在整块歌词外框上 —— 那会在顶部
+            // 导航栏玻璃下面切出一块硬边矩形）。
+            .shadow(color: .black.opacity(0.62), radius: 10, y: 2)
+            .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+            // 当前行一层很淡的辉光：压在任何封面色上都读得出来。
+            .shadow(color: active ? accent.opacity(0.30) : .clear, radius: 18)
+            .contentShape(Rectangle())
+            .onTapGesture { onSeek(line.time) }
+            .animation(.easeInOut(duration: 0.30), value: activeIndex)
+            // 播放器 0.4s 才报一次时间，扫亮用同时长的线性动画补齐，
+            // 看起来是连续推进，不是每 0.4 秒跳一格。
+            .animation(.linear(duration: 0.42), value: progress)
+    }
+}

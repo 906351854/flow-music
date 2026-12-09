@@ -548,21 +548,17 @@ struct HomeView: View {
     }
 
     private func lyricsPanel(width w: CGFloat, height h: CGFloat) -> some View {
-        LyricsPanel(
+        // Apple Music 风格：左对齐、当前行加粗放大 + 逐字扫亮，其余按距离虚化。
+        AppleMusicLyricsView(
             lines: lyricLines,
             isLoading: lyricLoading,
             currentTime: player.currentTime,
-            onSeek: { player.seek(to: $0) },
-            // 不要遮罩：首页的歌词不做上下淡出，文字直接浮在流光上。
-            fadeEdges: false,
-            // 没有底板托着，逐行衰减会让下半屏几乎看不见 —— 统一亮度。
-            flatDimming: true
+            onSeek: { player.seek(to: $0) }
         )
-        // 右边 3/4 是歌词的地盘；高度收一档，上下各留一点呼吸。
-        .frame(width: w * 0.72, height: h * 0.68)
-        // 没有面板、没有底板：可读性靠文字自己的投影 —— 和首页信息区同一个做法。
-        .shadow(color: .black.opacity(0.62), radius: 10, y: 2)
-        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+        // 右边 3/4 是歌词的地盘；上下拉通到屏幕边缘（不收高度、不套安全区）。
+        .frame(width: w * 0.72, height: h)
+        // 投影落在每行文字上（AppleMusicLyricsView 内部），不套在整块外框上 ——
+        // 歌词铺满全高后，外框投影会渗进顶部导航栏的玻璃取样区，切出一块硬边矩形。
         // 贴右：外层撑满，内容按 trailing 对齐。
         .frame(width: w, height: h, alignment: .trailing)
         // 歌词区自己的右滑收起。舞台上的那个手势够不到这里 ——
