@@ -176,7 +176,9 @@ struct HomeView: View {
                 .toolbarBackground(.hidden, for: .navigationBar)
             }
         }
-        // 歌词层压在内容之上、调参面板之下：从屏幕右侧滑入，占右边 3/4。
+        // 歌词层压在内容之上、调参面板之下。歌词面板从导航栏下方起，
+        // 顶部那一条没有子视图，点击能穿透到工具栏按钮；层留在导航栈外，
+        // 避免导航栏玻璃取样到它又切出硬边矩形。
         .overlay { lyricsLayer }
         // 调参面板贴在底部、播放条之上：面板背后就是实时变化的牌堆，
         // 拖滑块的时候不用退出界面、也不用重装。
@@ -537,19 +539,18 @@ struct HomeView: View {
             if lyricsMode {
                 let w = geo.size.width
                 let h = geo.size.height
-                lyricsPanel(width: w, height: h)
-                    // 顶部工具栏那一条不参与命中测试：歌词层是整屏 overlay，
-                    // 不裁掉的话「每日推荐」和搜索按钮的点击全被它吃掉。
-                    // contentShape 只改命中区域、不改渲染，所以不会像挪层级那样
-                    // 把玻璃取样区暴露出来（顶部硬边矩形）。
-                    .contentShape(TopCutShape(top: geo.safeAreaInsets.top + 44))
-                    .offset(x: (1 - lyricBlend) * (w + 60))
+                // 顶部不拉通：歌词从导航栏下方开始，按钮区域没有歌词视图覆盖，
+                // 点击自然穿透。比 contentShape 裁命中区更稳，也不会碰玻璃取样。
+                let top = geo.safeAreaInsets.top + 44
+                lyricsPanel(width: w, height: h - top)
+                    .offset(x: (1 - lyricBlend) * (w + 60), y: top)
                     .opacity(Double(min(max(lyricBlend * 1.4, 0), 1)))
+                    .allowsHitTesting(lyricBlend > 0.5)
             }
         }
         .ignoresSafeArea()
-        // 收起过程中别挡住牌堆的手势。
-        .allowsHitTesting(lyricsMode && lyricBlend > 0.5)
+        // 命中测试交给内层歌词面板（已按顶部让位）；外层不能再整屏拦截，
+        // 否则「每日推荐」和搜索按钮的点击还是会被吃掉。
     }
 
     private func lyricsPanel(width w: CGFloat, height h: CGFloat) -> some View {
@@ -1134,18 +1135,6 @@ struct HomeView: View {
 /// 为什么不用 `Menu`：系统会给 label 外面再套一层按钮外观，实测这个胶囊
 /// 比头像 / 搜索高出一大截（53pt vs 45pt），换 `.borderlessButton` 也压不干净。
 /// 改成普通 `Button` + 自己画下拉层，尺寸和动画才完全可控。
-/// 歌词层的命中区域：把顶部那一条切掉，让点击穿透到导航栏按钮。
-/// 只影响 hit testing，不影响渲染 —— 歌词仍铺满全屏。
-private struct TopCutShape: Shape {
-    var top: CGFloat
-    func path(in rect: CGRect) -> Path {
-        Path(CGRect(
-            x: rect.minX, y: rect.minY + top,
-            width: rect.width, height: max(0, rect.height - top)
-        ))
-    }
-}
-
 private struct SourceMenuButton: View, Equatable {
     let sources: [HomeSource]
     let current: HomeSource
