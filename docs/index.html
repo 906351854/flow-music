@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Flow Music — 一摞可以翻的唱片</title>
-<meta name="description" content="Flow Music，一个用 SwiftUI 写的网易云音乐第三方客户端。首页没有列表，只有一摞立体的封面；点一下封面，歌词就浮上来。">
+<meta name="description" content="Flow Music，一个用 SwiftUI 写的网易云音乐第三方客户端。首页没有列表，只有一摞立体的封面；左滑牌堆，歌词就从侧边滑出来。">
 <meta name="theme-color" content="#05080f">
 <link rel="icon" href="icon.png">
 <style>
@@ -943,11 +943,11 @@ footer a:hover { color: #fff; }
   <section class="hero">
     <div class="shell hero-grid">
       <div>
-        <a class="hero-badge rise" href="https://github.com/906351854/flow-music/releases/tag/v0.6.0" target="_blank" rel="noopener">
+        <a class="hero-badge rise" href="https://github.com/906351854/flow-music/releases/tag/v0.7.0" target="_blank" rel="noopener">
           <img src="icon.png" alt="">
           <b>Flow Music</b>
-          <i>0.6.0</i>
-          <span>1.1 MB · iOS 26.1+</span>
+          <i>0.7.0</i>
+          <span>1.2 MB · iOS 26.1+</span>
         </a>
 
         <h1>
@@ -957,7 +957,7 @@ footer a:hover { color: #fff; }
 
         <p class="sub rise" style="animation-delay:.42s">
           首页没有列表，只有一摞立体的封面。<br>
-          <strong>点一下封面，歌词就浮上来。</strong>
+          <strong>左滑牌堆，歌词就从侧边滑出来。</strong>
         </p>
 
         <div class="actions rise" style="animation-delay:.54s">
@@ -1324,7 +1324,7 @@ footer a:hover { color: #fff; }
       <div class="l">ProMotion 满帧</div>
     </div>
     <div class="stat" data-reveal style="--d:300ms">
-      <div class="n"><span data-count="1.1" data-decimals="1">1.1</span><small> MB</small></div>
+      <div class="n"><span data-count="1.2" data-decimals="1">1.2</span><small> MB</small></div>
       <div class="l">安装包大小</div>
     </div>
   </section>
@@ -1334,56 +1334,56 @@ footer a:hover { color: #fff; }
     <div class="shell">
       <div class="band-head center" data-reveal>
         <div class="eyebrow">Changelog</div>
-        <h2 class="headline">0.6.0，<em>把手感调回来</em>。</h2>
-        <p class="sub">这一版没有新玩法，全是把上一版欠下的手感一一还回来：<strong>玻璃不再套两层、菜单交回系统、搜索铺满整页、播放条回到它该在的位置</strong>。</p>
+        <h2 class="headline">0.7.0，<em>把歌词搬回首页</em>。</h2>
+        <p class="sub">牌堆向左一拨，整摞 3D 唱片侧倒让出右侧空间；<strong>Apple Music 风格的逐字扫亮、景深虚化、弹簧切行与对齐开关</strong>一并到位。</p>
       </div>
 
       <div class="bento">
         <div class="tile t-log" data-reveal>
-          <div class="kicker">Top Bar</div>
-          <h3>玻璃只留一层</h3>
-          <p>工具栏按钮本身已经带了液态玻璃，再叠一次 <code>.glassEffect</code> 就会套出双环。三个按钮现在都只用系统原生那一层。</p>
-          <div class="ver">顶部工具栏</div>
+          <div class="kicker">Swipe Lyrics</div>
+          <h3>左滑牌堆，歌词侧滑入场</h3>
+          <p>在首页牌堆上左滑，整摞封面绕竖直轴侧倒、贴到左侧 1/4，歌词从右侧 spring 滑入；左 1/4 照常翻牌，右 3/4 滚动歌词，任意位置右滑收回。</p>
+          <div class="ver">首页歌词交互</div>
         </div>
 
         <div class="tile t-log" data-reveal style="--d:120ms">
-          <div class="kicker v">Menu</div>
-          <h3>歌单回到系统菜单</h3>
-          <p>每日推荐、漫游、资料库歌单改用原生 Context Menu 展开，弹出动效和选中态都由系统接管，不再自绘一套。</p>
-          <div class="ver">首页歌单入口</div>
+          <div class="kicker v">Karaoke</div>
+          <h3>逐字扫亮，多排按行推进</h3>
+          <p>歌词重写为 Apple Music 风格组件，当前行按进度逐字扫亮；自动换行的双排与多排歌词按排依次推进，第一排填满才亮第二排。</p>
+          <div class="ver">Apple Music 风格歌词</div>
         </div>
 
         <div class="tile t-log" data-reveal style="--d:240ms">
-          <div class="kicker a">Search</div>
-          <h3>搜索铺满整页</h3>
-          <p>去掉浮在上面的结果面板，搜索结果直接铺成全屏瀑布流。搜索时牌堆整体淡出，封面和歌名不会再从背后透出来。</p>
-          <div class="ver">全页搜索</div>
+          <div class="kicker a">Depth</div>
+          <h3>景深虚化 + 弹簧切行</h3>
+          <p>非当前行按距离做渐进虚化；切行改为固定字号配合 <code>scaleEffect</code> 的 spring 非线性缩放与级联延迟，一行一行荡开，不硬跳。</p>
+          <div class="ver">动效与层次</div>
         </div>
 
         <div class="tile t-log" data-reveal>
-          <div class="kicker o">Cancel</div>
-          <h3>「取消」钉在最右</h3>
-          <p>搜索框展开后取消按钮固定在最右侧，不会被输入框挤走。输入框也换成系统 <code>UISearchTextField</code>，字号和光标不再差半格。</p>
-          <div class="ver">搜索态工具栏</div>
+          <div class="kicker o">Alignment</div>
+          <h3>左对齐还是居中，自己选</h3>
+          <p>设置页新增歌词排版对齐开关，支持左对齐与居中实时切换；缩放锚点随对齐方式同步变化，当前行放大不偏离基准线。</p>
+          <div class="ver">歌词排版设置</div>
         </div>
 
         <div class="tile t-log" data-reveal style="--d:120ms">
-          <div class="kicker r">Player Bar</div>
-          <h3>播放条回到该在的位置</h3>
-          <p>下移到底部 home indicator 的系统间距，左右各内缩一截；高度对齐右侧红心钮的 50pt 胶囊，不再压到小白条。</p>
-          <div class="ver">底部播放条</div>
+          <div class="kicker r">Layout</div>
+          <h3>让出工具栏，玻璃保持通透</h3>
+          <p>歌词态去掉底板与上下遮罩，顶部从导航栏下方起并裁掉上方命中区——看歌词时每日推荐、搜索按钮照常点，顶部玻璃无硬边。</p>
+          <div class="ver">层级与命中区</div>
         </div>
 
         <div class="tile t-log" data-reveal style="--d:240ms">
-          <div class="kicker">Physics</div>
-          <h3>松手才停</h3>
-          <p>拖动改成惯性滑行：甩一下会继续往前滑，再吸附到最近的一张。正中的封面单独按住不会误触发播放。</p>
-          <div class="ver">牌堆手势</div>
+          <div class="kicker">Fix</div>
+          <h3>切歌封面稳稳跟上</h3>
+          <p>歌词开合的水平手势不再污染牌堆竖直拖拽，切歌跟随会主动清除残留位移——进出歌词后再切歌，封面不会停在上一首。</p>
+          <div class="ver">手势与切歌修复</div>
         </div>
       </div>
 
       <div class="notice" data-reveal style="--d:320ms">
-        逐条改动见 <a href="https://github.com/906351854/flow-music/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0 Release</a>，源码可查。
+        逐条改动见 <a href="https://github.com/906351854/flow-music/releases/tag/v0.7.0" target="_blank" rel="noopener">v0.7.0 Release</a>，历史版本与源码均在 GitHub 可查。
       </div>
     </div>
   </section>
